@@ -1,6 +1,6 @@
 import { bind, build, evaluate } from "./build.ts";
 import type {
-  Htm,
+  JsxLiteral,
   Hyperscript,
   OperationList,
   RenderContext,
@@ -9,8 +9,8 @@ import type {
 
 /** Public factory, binding, props, and template-result types. */
 export type {
-  Htm,
-  HtmOptions,
+  JsxLiteral,
+  JsxLiteralOptions,
   Hyperscript,
   Props,
   TemplateResult,
@@ -24,13 +24,16 @@ const CACHES = new WeakMap<
 
 /**
  * JSX-like template tag backed by `h(type, props, ...children)`.
- * Bind a factory with `htm.bind(h, { Fragment })`; Fragment is optional unless
+ * Bind a factory with `jsxLiteral.bind(h, { Fragment })`; Fragment is optional unless
  * shorthand fragments (`<></>`) are used. Bare expressions retain their identity;
  * quoted and concatenated attribute segments use string coercion.
  * Returns a single root, an array for multiple roots, or undefined when empty.
  * Templates are cached by binding and static-string identity; static nodes are reused.
  */
-const htm: Htm = function <HResult, Values extends readonly unknown[]>(
+const jsxLiteral: JsxLiteral = function <
+  HResult,
+  Values extends readonly unknown[],
+>(
   this: Hyperscript<HResult> | RenderContext,
   statics: readonly string[],
   ..._values: Values
@@ -50,7 +53,7 @@ const htm: Htm = function <HResult, Values extends readonly unknown[]>(
   return result.length > 1 ? result : result[0];
 };
 
-htm.bind = bind;
+jsxLiteral.bind = bind;
 
 /** Default template tag; bind a factory before using it as a tagged template. */
-export default htm;
+export default jsxLiteral;

@@ -1,10 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import htm from "./index.ts";
+import jsxLiteral from "./index.ts";
 import { build, evaluate, treeify } from "./build.ts";
 import type {
   Build,
-  HtmOptions,
+  JsxLiteralOptions,
   OperationList,
   Props,
   TemplateResult,
@@ -19,7 +19,7 @@ const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({
 });
 type Node = ReturnType<typeof h>;
 const Fragment = Symbol("Fragment");
-const html = htm.bind(h, { Fragment });
+const html = jsxLiteral.bind(h, { Fragment });
 const Component = () => null;
 const jsx = h;
 
@@ -39,7 +39,7 @@ function syntaxError(run: () => unknown, message?: RegExp): void {
     run,
     (error) =>
       error instanceof SyntaxError &&
-      /^HTM: /.test(error.message) &&
+      /^jsx-literal: /.test(error.message) &&
       /template part \d+, offset \d+/.test(error.message) &&
       (!message || message.test(error.message)),
   );
@@ -59,7 +59,7 @@ function withEnvironment(environment: string, run: () => void): void {
 }
 
 // Expected trees are the calls a classic JSX transform makes to its factory.
-// HTM-only syntax is isolated below rather than mistaken for JSX syntax.
+// Library extensions are isolated below rather than mistaken for JSX syntax.
 describe("JSX contract: element names and nesting", () => {
   for (const name of [
     "div",
@@ -154,7 +154,7 @@ describe("JSX contract: fragments and binding options", () => {
 
   test("explicit interpolated Fragment works without configuration", () => {
     assert.deepEqual(
-      htm.bind(h)`<${Fragment}>text</${Fragment}>`,
+      jsxLiteral.bind(h)`<${Fragment}>text</${Fragment}>`,
       jsx(Fragment, null, "text"),
     );
   });
@@ -171,14 +171,14 @@ describe("JSX contract: fragments and binding options", () => {
   });
 
   test("missing Fragment configuration is an error in either environment", () => {
-    syntaxError(() => htm.bind(h)`<></>`, /Fragment option/);
+    syntaxError(() => jsxLiteral.bind(h)`<></>`, /Fragment option/);
   });
 
   test("options are snapshotted and do not mix static nodes between bindings", () => {
     const OtherFragment = Symbol("OtherFragment");
     const options = { Fragment };
-    const first = htm.bind(h, options);
-    const other = htm.bind(h, { Fragment: OtherFragment });
+    const first = jsxLiteral.bind(h, options);
+    const other = jsxLiteral.bind(h, { Fragment: OtherFragment });
     options.Fragment = OtherFragment;
     const render = (tag: TemplateTag<Node>, value: number) =>
       node(tag`<><span />${value}</>`);
@@ -591,7 +591,7 @@ describe("JSX contract: children and whitespace", () => {
   });
 });
 
-describe("HTM extensions: roots, unquoted values and comments", () => {
+describe("Template extensions: roots, unquoted values and comments", () => {
   test("empty, text-only and multiple-root templates retain their API shape", () => {
     assert.equal(html``, undefined);
     assert.equal(html`hello`, "hello");
@@ -895,7 +895,7 @@ describe("Development diagnostics: malformed syntax", () => {
   test("failure happens before factory calls and does not poison a reused template array", () => {
     withEnvironment("development", () => {
       let calls = 0;
-      const tag = htm.bind(
+      const tag = jsxLiteral.bind(
         (...args: Parameters<typeof h>) => {
           calls++;
           return h(...args);
@@ -915,7 +915,7 @@ describe("Development diagnostics: malformed syntax", () => {
   test("invalid cooked strings fail before any partially built node renders", () => {
     withEnvironment("development", () => {
       let calls = 0;
-      const tag = htm.bind((...args: Parameters<typeof h>) => {
+      const tag = jsxLiteral.bind((...args: Parameters<typeof h>) => {
         calls++;
         return h(...args);
       });
@@ -929,7 +929,7 @@ describe("Environment and cache contract", () => {
   test("NODE_ENV controls syntax diagnostics without changing rendering", () => {
     for (const environment of ["development", "production"]) {
       withEnvironment(environment, () => {
-        const tag = htm.bind(h, { Fragment });
+        const tag = jsxLiteral.bind(h, { Fragment });
         assert.deepEqual(
           tag`<><a value=${42} /></>`,
           jsx(Fragment, null, jsx("a", { value: 42 })),
@@ -968,8 +968,8 @@ describe("Environment and cache contract", () => {
   });
 
   test("cache keys include the factory identity", () => {
-    const first = htm.bind(() => 1);
-    const second = htm.bind(() => 2);
+    const first = jsxLiteral.bind(() => 1);
+    const second = jsxLiteral.bind(() => 2);
     const render = (tag: typeof first) => tag`<a />`;
     assert.equal(render(first), 1);
     assert.equal(render(second), 2);
@@ -985,7 +985,7 @@ describe("Environment and cache contract", () => {
 
   test("renderer errors propagate by identity", () => {
     const error = new Error("renderer failed");
-    const tag = htm.bind(() => {
+    const tag = jsxLiteral.bind(() => {
       throw error;
     });
     assert.throws(
@@ -996,10 +996,10 @@ describe("Environment and cache contract", () => {
 
   test("direct call and bind both preserve factory behavior", () => {
     assert.deepEqual(
-      htm.call(h, ["<a value=", " />"], 42),
+      jsxLiteral.call(h, ["<a value=", " />"], 42),
       jsx("a", { value: 42 }),
     );
-    assert.deepEqual(htm.bind(h)`<a />`, jsx("a", null));
+    assert.deepEqual(jsxLiteral.bind(h)`<a />`, jsx("a", null));
   });
 });
 
@@ -1123,14 +1123,14 @@ describe("Compiler helper contract", () => {
   });
 
   test("factory staticness bits are the documented optimization hook", () => {
-    const flags = htm.bind(function (this: OperationList) {
+    const flags = jsxLiteral.bind(function (this: OperationList) {
       return this[0];
     });
     assert.equal(flags`<a><b /></a>`, 0);
     assert.equal(flags`<a x=${1}><b /></a>`, 1);
     assert.equal(flags`<a><b x=${1} /></a>`, 2);
     assert.equal(flags`<a x=${1}><b x=${1} /></a>`, 3);
-    const forced = htm.bind(function (
+    const forced = jsxLiteral.bind(function (
       this: OperationList,
       tag,
       props,
@@ -1155,7 +1155,7 @@ describe("TypeScript public API", () => {
     const value = { opaque: true };
     const field = html`${value}`;
     expectType<TemplateResult<Node, typeof value>>(field);
-    // @ts-expect-error Arbitrary fields are not necessarily hyperscript nodes.
+    // @ts-expect-error Arbitrary fields are not necessarily factory results.
     expectType<TemplateResult<Node>>(field);
     expectType<TemplateResult<Node, null | boolean | number | typeof value>>(
       html`${null}${false}${42}${value}`,
@@ -1164,8 +1164,8 @@ describe("TypeScript public API", () => {
   });
 
   test("options and compiler signatures remain usable without widening roots", () => {
-    const options: HtmOptions = { Fragment };
-    expectType<TemplateTag<Node>>(htm.bind(h, options));
+    const options: JsxLiteralOptions = { Fragment };
+    expectType<TemplateTag<Node>>(jsxLiteral.bind(h, options));
     expectType<Build>(build);
   });
 });
@@ -1180,10 +1180,10 @@ describe("Memory", () => {
         props: Props | null,
         ...children: unknown[]
       ) => ({ tag, props, children });
-      htm.bind(factory)(["<a />"]);
+      jsxLiteral.bind(factory)(["<a />"]);
       return new WeakRef(factory);
     });
-    const html = htm.bind(h);
+    const html = jsxLiteral.bind(h);
     const templates = Array.from({ length: 20 }, () => {
       const strings = ["<a />"];
       html(strings);
@@ -1191,7 +1191,7 @@ describe("Memory", () => {
     });
     const fragments = Array.from({ length: 20 }, () => {
       const Fragment = () => null;
-      htm.bind(h, { Fragment })(["<></>"]);
+      jsxLiteral.bind(h, { Fragment })(["<></>"]);
       return new WeakRef(Fragment);
     });
     for (let i = 0; i < 12; i++) {

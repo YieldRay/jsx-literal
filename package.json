@@ -1,9 +1,9 @@
 {
-  "name": "htm2",
+  "name": "jsx-literal",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "",
+  "description": "JSX-like tagged templates without a JSX transform, based on HTM.",
   "main": "./dist/dev/index.js",
   "module": "./dist/dev/index.js",
   "types": "./dist/dev/index.d.ts",

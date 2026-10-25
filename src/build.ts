@@ -9,13 +9,13 @@ export type Hyperscript<HResult = any> = (
 ) => HResult;
 
 /** Options snapshotted when binding a template tag to a factory. */
-export interface HtmOptions {
+export interface JsxLiteralOptions {
   /** Factory tag for shorthand fragments (`<></>`); required when using that syntax. */
   Fragment?: any;
 }
 
 /** Factory and Fragment configuration used as a configured template tag's context. */
-export interface RenderContext extends HtmOptions {
+export interface RenderContext extends JsxLiteralOptions {
   /** Factory that receives each rendered element. */
   h: Hyperscript;
 }
@@ -37,7 +37,7 @@ export interface TemplateTag<HResult> {
 }
 
 /** Unbound template tag; use `bind(h, options)` or call it with a factory as `this`. */
-export interface Htm {
+export interface JsxLiteral {
   /** Renders a template using the factory supplied as `this`. */
   <HResult, Values extends readonly unknown[]>(
     this: Hyperscript<HResult>,
@@ -47,18 +47,18 @@ export interface Htm {
   /** Binds a factory and snapshots optional Fragment configuration. */
   bind<HResult>(
     h: Hyperscript<HResult>,
-    options?: HtmOptions,
+    options?: JsxLiteralOptions,
   ): TemplateTag<HResult>;
 }
 
 /**
- * Binds an HTM tag (`this`) to a factory and snapshots its options.
+ * Binds a JSX-like template tag (`this`) to a factory and snapshots its options.
  * Configured bindings have separate template caches, even with the same factory.
  */
 export const bind = function <HResult>(
-  this: Htm,
+  this: JsxLiteral,
   h: Hyperscript<HResult>,
-  options?: HtmOptions,
+  options?: JsxLiteralOptions,
 ): TemplateTag<HResult> {
   // Snapshot options and keep each configured binding's static nodes isolated.
   const context = options === undefined ? h : { h, Fragment: options.Fragment };
@@ -67,7 +67,7 @@ export const bind = function <HResult>(
 
 /** Compiler tag signature; instructions refer to interpolation positions, not values. */
 export type Build = (
-  this: HtmOptions | void,
+  this: JsxLiteralOptions | void,
   strings: readonly string[],
   ...values: unknown[]
 ) => OperationList;
@@ -277,7 +277,7 @@ export const evaluate = <HResult>(
 };
 
 const _build = function (
-  this: HtmOptions | void,
+  this: JsxLiteralOptions | void,
   statics: readonly string[],
 ): OperationList {
   const Fragment = this?.Fragment;
@@ -310,7 +310,7 @@ const _build = function (
   let hasClosingName = false;
   const fail = (message: string): never => {
     throw new SyntaxError(
-      `HTM: ${message} (template part ${i + 1}, offset ${j + 1})`,
+      `jsx-literal: ${message} (template part ${i + 1}, offset ${j + 1})`,
     );
   };
 
@@ -427,7 +427,7 @@ const _build = function (
     if (mode === MODE_TAGNAME && !buffer) {
       if (Fragment === undefined)
         fail(
-          "Shorthand fragments require a Fragment option in htm.bind(h, { Fragment })",
+          "Shorthand fragments require a Fragment option in jsxLiteral.bind(h, { Fragment })",
         );
       fragmentFrames.add(current);
       emit(TAG_SET, 0, Fragment);
