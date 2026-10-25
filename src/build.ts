@@ -1,7 +1,25 @@
-import { MINI } from './constants.ts';
+import { DEBUG, MINI } from './constants.ts';
 
 export type Props = Record<string, any>;
 export type Hyperscript<HResult = any> = (type: any, props: Props | null, ...children: any[]) => HResult;
+
+// Template strings are not statically parsed, so any interpolation may be a root.
+export type TemplateResult<HResult, Value = never> =
+	| HResult | string | Value | undefined
+	| (HResult | string | Value)[];
+
+export interface TemplateTag<HResult> {
+	<Values extends readonly unknown[]>(strings: readonly string[], ...values: Values): TemplateResult<HResult, Values[number]>;
+}
+
+export interface Htm {
+	<HResult, Values extends readonly unknown[]>(this: Hyperscript<HResult>, strings: readonly string[], ...values: Values): TemplateResult<HResult, Values[number]>;
+	bind<HResult>(h: Hyperscript<HResult>): TemplateTag<HResult>;
+}
+
+export type Build<IsMini extends boolean> = IsMini extends true
+	? Htm
+	: (this: void, strings: readonly string[], ...values: unknown[]) => OperationList;
 
 // Packed instructions mix opcodes, field indexes, literal values and nested lists.
 export type OperationList = [number, ...any[]];
@@ -27,6 +45,150 @@ const TAG_SET = 3;
 const PROPS_ASSIGN = 4;
 const PROP_SET = MODE_PROP_SET;
 const PROP_APPEND = MODE_PROP_APPEND;
+
+// Validate before parsing so a bad MINI template cannot invoke h() partially.
+const validate = (statics: readonly string[]): void => {
+	let part = 0;
+	let offset = 0;
+	const openTags: (string | null)[] = [];
+	const peek = (ahead = 0): string | null | undefined => {
+		if (offset + ahead < statics[part].length) return statics[part][offset + ahead];
+		return part < statics.length - 1 ? null : undefined;
+	};
+	const advance = () => {
+		if (peek() === null) {
+			part++;
+			offset = 0;
+		}
+		else offset++;
+	};
+	const fail = (message: string): never => {
+		throw new SyntaxError(`HTM: ${message} (template part ${part + 1}, offset ${offset + 1})`);
+	};
+	const whitespace = (char: string | null | undefined) => char === ' ' || char === '\t' || char === '\n' || char === '\r';
+	const skipWhitespace = () => { while (whitespace(peek())) advance(); };
+	const tagEnd = (char: string | null | undefined) => char === undefined || whitespace(char) || char === '/' || char === '>';
+	const readTag = (): string | null => {
+		if (peek() === null) {
+			advance();
+			if (!tagEnd(peek())) fail('Dynamic tag names must use a single ${...} expression');
+			return null;
+		}
+		let name = '';
+		while (!tagEnd(peek())) {
+			const char = peek();
+			if (char === null || char === '<' || char === '=' || char === '"' || char === "'") {
+				fail('Invalid tag name; use <${Component}> for dynamic components');
+			}
+			name += char;
+			advance();
+		}
+		return name;
+	};
+
+	if (!statics.length) fail('A template must contain at least one static part');
+
+	while (peek() !== undefined) {
+		if (peek() !== '<') {
+			advance();
+			continue;
+		}
+		advance();
+		if (peek() === '!') {
+			advance();
+			if (peek() !== '-') fail('Only <!-- ... --> comments are supported');
+			advance();
+			if (peek() !== '-') fail('Only <!-- ... --> comments are supported');
+			advance();
+			let tail = '';
+			while (!(tail === '--' && peek() === '>')) {
+				if (peek() === undefined) fail('Unterminated HTML comment');
+				if (peek() !== null) tail = (tail + peek()).slice(-2);
+				advance();
+			}
+			advance();
+			continue;
+		}
+
+		const closing = peek() === '/';
+		if (closing) advance();
+		const name = readTag();
+		if (closing) {
+			// </> and <//> close the last element without naming it.
+			if (name === '' && peek() === '/') advance();
+			skipWhitespace();
+			if (peek() !== '>') fail('Expected > after closing tag');
+			if (!openTags.length) fail('Unexpected closing tag');
+			const expected = openTags.pop();
+			if (name && expected && name !== expected) fail(`Mismatched closing tag </${name}>; expected </${expected}>`);
+			advance();
+			continue;
+		}
+
+		let selfClosing = false;
+		while (true) {
+			skipWhitespace();
+			const char = peek();
+			if (char === undefined) fail('Unterminated opening tag');
+			if (char === '>') {
+				advance();
+				break;
+			}
+			if (char === '/') {
+				if (peek(1) === '/' || peek(1) === '*') fail('JS-style comments are not supported inside tags');
+				advance();
+				if (peek() !== '>') fail('Expected /> for a self-closing tag');
+				advance();
+				selfClosing = true;
+				break;
+			}
+
+			let prop = '';
+			while (!tagEnd(peek()) && peek() !== '=') {
+				if (peek() === null) {
+					if (prop !== '...') fail('Dynamic attribute names are not supported; use ...${props}');
+					advance();
+					if (!tagEnd(peek())) fail('Expected whitespace after ...${props}');
+					break;
+				}
+				if (peek() === '<') fail('Unexpected < inside opening tag');
+				if (peek() === '"' || peek() === "'") {
+					const quote = peek();
+					advance();
+					while (peek() !== quote) {
+						if (peek() === undefined) fail('Unterminated quoted attribute name');
+						if (peek() === null) fail('Dynamic attribute names are not supported; use ...${props}');
+						prop += peek();
+						advance();
+					}
+					advance();
+					continue;
+				}
+				prop += peek();
+				advance();
+			}
+			if (!prop && peek() !== '=') fail('Expected an attribute name');
+			if (peek() !== '=') continue;
+			advance();
+			if (peek() === '{') fail('JSX-style attribute value; use ${...} instead of {...}, or quote a literal value');
+			if (tagEnd(peek()) && !(peek() === '/' && peek(1) !== '>')) fail('Expected an attribute value after =');
+			while (peek() !== undefined && !whitespace(peek()) && peek() !== '>' && !(peek() === '/' && peek(1) === '>')) {
+				const quote = peek();
+				if (quote === '"' || quote === "'") {
+					advance();
+					while (peek() !== quote) {
+						if (peek() === undefined) fail('Unterminated quoted attribute value');
+						advance();
+					}
+				}
+				else if (quote === '<') fail('Unexpected < in attribute value; quote it or use ${...}');
+				advance();
+			}
+		}
+		if (!selfClosing) openTags.push(name);
+	}
+	if (openTags.length) fail(`Missing closing tag for <${openTags[openTags.length - 1] ?? '${...}'}>`);
+};
 
 // Turn a result of a build(...) call into a tree that is more
 // convenient to analyze and transform (e.g. Babel plugins).
@@ -138,7 +300,8 @@ export const evaluate = <HResult>(h: Hyperscript<HResult>, built: OperationList,
 	return args;
 };
 
-export const build = function(this: Hyperscript | void, statics: readonly string[], ..._values: any[]): OperationList {
+const _build = function(this: Hyperscript | void, statics: readonly string[], ..._values: unknown[]): unknown {
+	if (DEBUG) validate(statics);
 	const fields = arguments;
 	const h = this;
 
@@ -208,7 +371,7 @@ export const build = function(this: Hyperscript | void, statics: readonly string
 	};
 
 	for (let i=0; i<statics.length; i++) {
-		if (i) {
+		if (i && mode !== MODE_COMMENT) {
 			if (mode === MODE_TEXT) {
 				commit();
 			}
@@ -299,7 +462,10 @@ export const build = function(this: Hyperscript | void, statics: readonly string
 	commit();
 
 	if (MINI) {
-		return (current.length > 2 ? current.slice(1) : current[1]) as OperationList;
+		return current.length > 2 ? current.slice(1) : current[1];
 	}
 	return current as OperationList;
 };
+
+// The flag selects both the runtime representation and the public signature.
+export const build = _build as Build<typeof MINI>;

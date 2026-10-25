@@ -13,20 +13,13 @@
 
 import { MINI } from './constants.ts';
 import { build, evaluate } from './build.ts';
-import type { Hyperscript, OperationList } from './build.ts';
+import type { Htm, Hyperscript, OperationList, TemplateResult } from './build.ts';
 
-export type { Hyperscript, Props } from './build.ts';
-
-export type TemplateTag<HResult> = (strings: readonly string[], ...values: any[]) => HResult | HResult[];
-
-export interface Htm {
-	<HResult>(this: Hyperscript<HResult>, strings: readonly string[], ...values: any[]): HResult | HResult[];
-	bind<HResult>(h: Hyperscript<HResult>): TemplateTag<HResult>;
-}
+export type { Htm, Hyperscript, Props, TemplateResult, TemplateTag } from './build.ts';
 
 const CACHES = new Map<Hyperscript, Map<readonly string[], OperationList>>();
 
-const regular = function<HResult>(this: Hyperscript<HResult>, statics: readonly string[], ..._values: any[]): HResult | HResult[] {
+const regular = function<HResult, Values extends readonly unknown[]>(this: Hyperscript<HResult>, statics: readonly string[], ..._values: Values): TemplateResult<HResult, Values[number]> {
 	let cache = CACHES.get(this);
 	if (!cache) {
 		cache = new Map();
@@ -34,7 +27,8 @@ const regular = function<HResult>(this: Hyperscript<HResult>, statics: readonly 
 	}
 	let built = cache.get(statics);
 	if (!built) {
-		built = build(statics);
+		// Only the non-MINI entry invokes this compiler path.
+		built = (build as (statics: readonly string[]) => OperationList)(statics);
 		cache.set(statics, built);
 	}
 	const result = evaluate(this, built, arguments, []);

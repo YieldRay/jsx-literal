@@ -2,16 +2,50 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import htm from './index.ts';
 import { build, evaluate, treeify } from './build.ts';
-import type { OperationList, Props, TreeNode } from './build.ts';
-import { MINI } from './constants.ts';
-import { MINI as MINI_VARIANT } from './constants-mini.ts';
+import type { Build, OperationList, Props, TemplateResult, TreeNode } from './build.ts';
+import { DEBUG, MINI } from './constants.ts';
 import { html as preactHtml } from './integrations/preact/index.ts';
-import { html as standaloneHtml, useState } from './integrations/preact/standalone.ts';
+import { html as standaloneHtml, Fragment, useState } from './integrations/preact/standalone.ts';
+import { Fragment as PreactFragment } from 'preact';
 import { html as reactHtml } from './integrations/react/index.ts';
 import { isValidElement } from 'react';
 
 const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({ tag, props, children });
 const html = htm.bind(h);
+
+function expectType<T>(_value: T): void {}
+
+// This function is compile-only: a MINI signature must not expose instructions.
+function checkMiniTypes(mini: Build<true>) {
+  const tag = mini.bind(h);
+  const node = tag`<div />`;
+  expectType<TemplateResult<ReturnType<typeof h>>>(node);
+  // @ts-expect-error MINI returns rendered roots, not a packed instruction list.
+  expectType<OperationList>(node);
+  expectType<TemplateResult<ReturnType<typeof h>, null>>(tag`${null}`);
+}
+
+test('template types include text, empty roots and inferred interpolation values', () => {
+  const staticResult = html`<div />`;
+  expectType<TemplateResult<ReturnType<typeof h>>>(staticResult);
+  // @ts-expect-error A template can return text, multiple roots or undefined.
+  expectType<ReturnType<typeof h>>(staticResult);
+  // @ts-expect-error Results must not silently degrade to any or unknown.
+  expectType<number>(staticResult);
+
+  const field = { arbitrary: true };
+  const fieldResult = html`${field}`;
+  expectType<TemplateResult<ReturnType<typeof h>, typeof field>>(fieldResult);
+  // @ts-expect-error Arbitrary root objects are not necessarily hyperscript nodes.
+  expectType<TemplateResult<ReturnType<typeof h>>>(fieldResult);
+  assert.equal(fieldResult, field);
+
+  const mixed = html`${null}${false}${42}${field}`;
+  expectType<TemplateResult<ReturnType<typeof h>, null | boolean | number | typeof field>>(mixed);
+  assert.deepEqual(mixed, [null, false, 42, field]);
+  expectType<OperationList>(build`<div />`);
+  assert.equal(typeof checkMiniTypes, 'function');
+});
 
 test('empty templates, text and multiple roots', () => {
   assert.equal(html``, undefined);
@@ -45,6 +79,19 @@ test('comments, whitespace and slash handling match the parser', () => {
     h('a', { path: '/some/path' }, 'before', null),
   );
   assert.deepEqual(html`<a value=hello/>`, h('a', { value: 'hello' }));
+});
+
+test('comment terminators spanning interpolation boundaries preserve following roots', () => {
+  assert.deepEqual(html`<!-- -${'ignored'}->${'visible'}<b />`, ['visible', h('b', null)]);
+  assert.deepEqual(html`<div><!-- -${'-->'}-><span /></div>`, h('div', null, h('span', null)));
+  assert.deepEqual(html`<!-- --${null}><a />`, h('a', null));
+  assert.deepEqual(html`<!-- ${'-->'} still ignored -->${1}`, 1);
+});
+
+test('quoted attribute names use the same boundaries in validation and parsing', () => {
+  assert.deepEqual(html`<a "foo bar"="test" 'foo/bar'="value" />`, h('a', { 'foo bar': 'test', 'foo/bar': 'value' }));
+  assert.deepEqual(html`<a "x=y" ""="empty" />`, h('a', { 'x=y': true, '': 'empty' }));
+  assert.deepEqual(html`<a "<quoted>"="test" />`, h('a', { '<quoted>': 'test' }));
 });
 
 test('static children are cached while dynamic values update', () => {
@@ -112,24 +159,103 @@ test('evaluate reuses operation lists without capturing dynamic props', () => {
 
 test('Preact and standalone integrations use the local implementation', () => {
   const node = preactHtml`<div id=${'preact'}>hello</div>`;
-  assert.ok(node && !Array.isArray(node));
+  assert.ok(node && typeof node === 'object' && !Array.isArray(node));
   assert.equal(node.type, 'div');
   assert.deepEqual(node.props, { id: 'preact', children: 'hello' });
   const standaloneNode = standaloneHtml`<span>standalone</span>`;
-  assert.ok(standaloneNode && !Array.isArray(standaloneNode));
+  assert.ok(standaloneNode && typeof standaloneNode === 'object' && !Array.isArray(standaloneNode));
   assert.equal(standaloneNode.type, 'span');
   assert.equal(typeof useState, 'function');
 });
 
+test('standalone exports the Preact Fragment for explicit fragment templates', () => {
+  expectType<typeof PreactFragment>(Fragment);
+  assert.equal(Fragment, PreactFragment);
+  const node = standaloneHtml`<${Fragment}><div />text<span /><//>`;
+  assert.ok(node && typeof node === 'object' && !Array.isArray(node) && 'type' in node && 'props' in node);
+  assert.equal(node.type, PreactFragment);
+  const children = node.props.children;
+  assert.ok(Array.isArray(children));
+  assert.equal(children.length, 3);
+  assert.equal(children[0].type, 'div');
+  assert.equal(children[1], 'text');
+  assert.equal(children[2].type, 'span');
+  assert.deepEqual(Fragment({ children }), children);
+});
+
 test('React integration produces valid elements', () => {
   const node = reactHtml`<div id=${'react'}>hello</div>`;
-  assert.ok(node && !Array.isArray(node));
+  assert.ok(node && typeof node === 'object' && !Array.isArray(node));
   assert.ok(isValidElement(node));
   assert.equal(node.type, 'div');
   assert.deepEqual(node.props, { id: 'react', children: 'hello' });
 });
 
-test('normal and mini constants are retained', () => {
+test('build flags default to cached rendering with diagnostics', () => {
   assert.equal(MINI, false);
-  assert.equal(MINI_VARIANT, true);
+  assert.equal(DEBUG, true);
+});
+
+test('diagnostics accept valid syntax without interpreting interpolation values', () => {
+  const Component = () => null;
+  const props = { id: 'test' };
+  assert.deepEqual(
+    html`<div ...${props}><${Component} @click=${props} path=/some/path data="before${1}after">${'<b>'}<!-- ${'-->'} -->text<//></div>`,
+    h('div', props, h(Component, { '@click': props, path: '/some/path', data: 'before1after' }, '<b>', 'text')),
+  );
+  assert.deepEqual(html`<a></a><b></><c><//>`, [h('a', null), h('b', null), h('c', null)]);
+  assert.deepEqual(html`<${Component}></${Component}>`, h(Component, null));
+  assert.deepEqual(html`<a value="{literal}" />`, h('a', { value: '{literal}' }));
+  assert.deepEqual(html`<a value="1"${2}"3" />`, h('a', { value: '123' }));
+  assert.deepEqual(html`<CustomRendererTag />`, h('CustomRendererTag', null));
+  assert.deepEqual(html`<a value="</div> // /* {literal} */" />`, h('a', { value: '</div> // /* {literal} */' }));
+  assert.deepEqual(html`<a ...${null} />`, h('a', {}));
+});
+
+const invalidTemplates: [string, () => unknown, RegExp][] = [
+  ['missing closing tag', () => html`<h1>Hello, world!`, /Missing closing tag/],
+  ['extra closing tag', () => html`<div><span /></div></input>`, /Unexpected closing tag/],
+  ['mismatched closing tag', () => html`<div><span></div>`, /Mismatched closing tag/],
+  ['invalid tag name', () => html`<div<div></div></div>`, /Invalid tag name/],
+  ['incomplete opening tag', () => html`<div`, /Unterminated opening tag/],
+  ['unterminated quote', () => html`<div value="unfinished`, /Unterminated quoted attribute/],
+  ['unterminated attribute name quote', () => html`<a "bad />`, /Unterminated quoted attribute name/],
+  ['unterminated single-quoted attribute name', () => html`<a 'bad />`, /Unterminated quoted attribute name/],
+  ['dynamic quoted attribute name', () => html`<a "prefix${'field'}" />`, /Dynamic attribute names/],
+  ['unterminated comment', () => html`<div><!-- unfinished`, /Unterminated HTML comment/],
+  ['JSX attribute expression', () => html`<div value={expression} />`, /use \$\{\.\.\.\} instead/],
+  ['line comment inside tag', () => html`<div // comment\n id=foo />`, /JS-style comments/],
+  ['block comment inside tag', () => html`<div /* comment */ id=foo />`, /JS-style comments/],
+  ['dynamic attribute name', () => html`<div ${'id'}=foo />`, /Dynamic attribute names/],
+  ['mixed dynamic tag name', () => html`<${'div'}suffix />`, /single \$\{\.\.\.\} expression/],
+  ['slash inside tag name', () => html`<ab/ba />`, /Expected \/>/],
+  ['missing attribute value', () => html`<div value= />`, /Expected an attribute value/],
+  ['incomplete closing tag', () => html`<div></div`, /Expected > after closing tag/],
+  ['missing static parts', () => html([]), /at least one static part/],
+];
+
+for (const [name, render, message] of invalidTemplates) {
+  test(`diagnostics reject ${name}`, () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(render, error => error instanceof SyntaxError
+        && message.test(error.message) && /template part \d+, offset \d+/.test(error.message));
+    }
+  });
+}
+
+test('diagnostics fail before rendering any nodes and do not poison the cache', () => {
+  let calls = 0;
+  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); });
+  const invalid = () => tag`<div /><span>unfinished`;
+  assert.throws(invalid, SyntaxError);
+  assert.throws(invalid, SyntaxError);
+  assert.equal(calls, 0);
+  assert.deepEqual(tag`<div />`, h('div', null));
+  assert.equal(calls, 1);
+});
+
+test('renderer errors propagate unchanged', () => {
+  const rendererError = new Error('renderer failed');
+  const tag = htm.bind(() => { throw rendererError; });
+  assert.throws(() => tag`<div />`, error => error === rendererError);
 });

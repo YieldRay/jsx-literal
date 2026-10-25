@@ -67,8 +67,8 @@ render(html`<div>Hello Preact!</div>`, document.body);
 ```
 
 The Preact entry also exports `h` and `Component`. The
-`src/integrations/preact/standalone.ts` entry additionally re-exports context,
-ref and hook helpers; the current `tsc` build does not bundle Preact into it.
+`src/integrations/preact/standalone.ts` entry additionally re-exports `Fragment`,
+context, ref and hook helpers; the current `tsc` build does not bundle Preact into it.
 
 React:
 
@@ -93,21 +93,30 @@ templates are parsed on every call and invoke `h()` directly, without caching
 parsed instructions or static nodes. This permits a smaller bundled
 implementation at the cost of repeated parsing.
 
-`src/constants-mini.ts` retains the alternative `MINI = true` constant. It is not
-used by the current build, and `npm run build` does not produce a separate MINI
-entry. To select MINI, change the constant in `src/constants.ts`, or configure a
-bundler to replace imports of that module with `src/constants-mini.ts`. Both
-`build.ts` and `index.ts` must resolve to the same MINI setting.
+`src/constants.ts` is the single source of build flags. Set `MINI = true` to
+select MINI; the current `tsc` build does not produce a separate MINI entry.
+Future build tooling can replace these flags for each build variant.
 
-The current test suite targets the default cached implementation; cache-specific
-tests do not apply to MINI.
+`DEBUG = true` enables syntax diagnostics by default. Set it to `false` in
+production builds to skip validation. Diagnostics reject missing, extra or mismatched closing tags, incomplete
+tags, unterminated quotes or comments, and unsupported JS-style comments or
+dynamic attribute names. JSX-style unquoted `{...}` attribute values produce a
+hint to use `${...}` instead; quote literal values that start with `{`.
+Errors are `SyntaxError` instances with a template-part number and offset.
+Validation runs before parsing, including in MINI, so invalid templates do not
+partially invoke the renderer. It does not interpret interpolation values or
+require uppercase tag names to be components. It is not a full HTML validator.
+
+The main test suite targets the default cached implementation; cache-specific
+tests do not apply to MINI. Diagnostic tests import the source directly using
+the default flags (`MINI = false`, `DEBUG = true`), without creating projects or
+copying source files.
 
 ## Source Layout
 
 - `src/index.ts`: tagged-template entry, generic types and template cache.
 - `src/build.ts`: parser, instruction evaluation and the `treeify` helper.
-- `src/constants.ts`: default build flag.
-- `src/constants-mini.ts`: alternative MINI build flag.
+- `src/constants.ts`: MINI and DEBUG build flags.
 - `src/integrations/`: React and Preact adapters.
 - `src/index.test.ts`: parser, cache, helper and integration tests.
 
