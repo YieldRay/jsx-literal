@@ -12,14 +12,15 @@
  */
 
 import { MINI } from './constants.ts';
-import { build, evaluate } from './build.ts';
-import type { Htm, Hyperscript, OperationList, TemplateResult } from './build.ts';
+import { bind, build, evaluate } from './build.ts';
+import type { Htm, HtmOptions, Hyperscript, OperationList, RenderContext, TemplateResult } from './build.ts';
 
-export type { Htm, Hyperscript, Props, TemplateResult, TemplateTag } from './build.ts';
+export type { Htm, HtmOptions, Hyperscript, Props, TemplateResult, TemplateTag } from './build.ts';
 
-const CACHES = new WeakMap<Hyperscript, WeakMap<readonly string[], OperationList>>();
+const CACHES = new WeakMap<Hyperscript | RenderContext, WeakMap<readonly string[], OperationList>>();
 
-const regular = function<HResult, Values extends readonly unknown[]>(this: Hyperscript<HResult>, statics: readonly string[], ..._values: Values): TemplateResult<HResult, Values[number]> {
+const regular = function<HResult, Values extends readonly unknown[]>(this: Hyperscript<HResult> | RenderContext, statics: readonly string[], ..._values: Values): TemplateResult<HResult, Values[number]> {
+	const h = typeof this === 'function' ? this : this.h;
 	let cache = CACHES.get(this);
 	if (!cache) {
 		cache = new WeakMap();
@@ -28,13 +29,15 @@ const regular = function<HResult, Values extends readonly unknown[]>(this: Hyper
 	let built = cache.get(statics);
 	if (!built) {
 		// Only the non-MINI entry invokes this compiler path.
-		built = (build as (statics: readonly string[]) => OperationList)(statics);
+		built = (build as (this: HtmOptions | void, statics: readonly string[]) => OperationList).call(typeof this === 'function' ? undefined : this, statics);
 		cache.set(statics, built);
 	}
-	const result = evaluate(this, built, arguments, []);
+	const result = evaluate(h, built, arguments, []);
 	return result.length > 1 ? result : result[0];
 };
 
 const htm: Htm = MINI ? build as Htm : regular;
+
+htm.bind = bind;
 
 export default htm;

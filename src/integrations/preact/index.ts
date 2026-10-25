@@ -11,9 +11,9 @@
  * limitations under the License.
  */
 
-import { h, Component, render } from 'preact';
+import { h, Component, Fragment, render } from 'preact';
 import htm from '../../index.ts';
 
-const html = htm.bind(h);
+const html = htm.bind(h, { Fragment });
 
 export { h, html, render, Component };

@@ -15,6 +15,6 @@ import { h, Component, Fragment, createContext, createRef, render } from 'preact
 import { useState, useReducer, useEffect, useLayoutEffect, useRef, useImperativeHandle, useMemo, useCallback, useContext, useDebugValue, useErrorBoundary } from 'preact/hooks';
 import htm from '../../index.ts';
 
-const html = htm.bind(h);
+const html = htm.bind(h, { Fragment });
 
 export { h, html, render, Component, Fragment, createContext, createRef, useState, useReducer, useEffect, useLayoutEffect, useRef, useImperativeHandle, useMemo, useCallback, useContext, useDebugValue, useErrorBoundary };

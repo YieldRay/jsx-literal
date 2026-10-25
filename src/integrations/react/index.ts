@@ -11,6 +11,6 @@
  * limitations under the License.
  */
 
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import htm from '../../index.ts';
-export const html = htm.bind(createElement);
+export const html = htm.bind(createElement, { Fragment });

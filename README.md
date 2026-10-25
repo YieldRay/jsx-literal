@@ -51,8 +51,26 @@ Text-only templates and interpolated root values are also supported.
 
 Supported syntax includes dynamic tags (`<${Component} />`), boolean attributes,
 object spreads (`...${props}`), interpolated attribute values, nested elements,
-HTML comments and shorthand closing tags (`<//>`). Interpolated objects,
+HTML comments and JSX-style shorthand fragments (`<></>`). Interpolated objects,
 functions and child values are passed through rather than serialized as HTML.
+
+Pass a Fragment implementation when binding to use shorthand fragments:
+
+```ts
+const Fragment = Symbol('Fragment');
+const html = htm.bind(h, { Fragment });
+
+const view = html`<><my-widget />text</>`;
+const explicit = html`<${Fragment}>text</${Fragment}>`;
+```
+
+Shorthand fragments invoke `h(Fragment, null, ...children)`. Using them without
+a configured `Fragment` throws a `SyntaxError`; explicit interpolated Fragment
+tags do not require options. `</>` only closes shorthand fragments. Close other
+tags by name, including `</${Component}>` for dynamic components; `<//>` is no
+longer supported. Leading whitespace after `<` is ignored, so `< disabled />`
+creates a `disabled` tag, not an empty tag with a boolean prop. Tag names are not
+restricted to built-in HTML elements or registered custom elements.
 
 For compiled code, import from `./dist/index.js` instead.
 
@@ -79,14 +97,17 @@ const view = html`<div>Hello React!</div>`;
 ```
 
 These adapters bind to the local HTM implementation, not a separately installed
-`htm` package. Browser rendering requires a DOM environment.
+`htm` package, and automatically configure their framework's `Fragment` for
+`<></>` templates. Browser rendering requires a DOM environment.
 
 ## Caching and MINI
 
 `src/constants.ts` exports `MINI = false`, selecting the default cached
 implementation. Parsed templates are cached by hyperscript function and template
 identity. Static subtrees can reuse the same node object across calls, while
-dynamic values are evaluated again.
+dynamic values are evaluated again. Bindings with options snapshot their Fragment
+configuration and use separate caches, so different Fragment implementations
+cannot share cached nodes.
 
 All MINI branches remain in `src/build.ts` and `src/index.ts`. With `MINI = true`,
 templates are parsed on every call and invoke `h()` directly, without caching
@@ -97,15 +118,20 @@ implementation at the cost of repeated parsing.
 select MINI; the current `tsc` build does not produce a separate MINI entry.
 Future build tooling can replace these flags for each build variant.
 
-`DEBUG = true` enables syntax diagnostics by default. Set it to `false` in
-production builds to skip validation. Diagnostics reject missing, extra or mismatched closing tags, incomplete
-tags, unterminated quotes or comments, and unsupported JS-style comments or
+`DEBUG = true` enables syntax diagnostics in the regular build by default. MINI
+ignores DEBUG but supports Fragment options and JSX-style tag parsing. Set DEBUG
+to `false` in production builds to skip diagnostics. Diagnostics reject missing,
+extra or mismatched closing tags, incomplete tags, unterminated quotes or
+comments, and unsupported JS-style comments or
 dynamic attribute names. JSX-style unquoted `{...}` attribute values produce a
 hint to use `${...}` instead; quote literal values that start with `{`.
 Errors are `SyntaxError` instances with a template-part number and offset.
-Validation runs before parsing, including in MINI, so invalid templates do not
-partially invoke the renderer. It does not interpret interpolation values or
-require uppercase tag names to be components. It is not a full HTML validator.
+Diagnostics share the parser's single character scan and run before regular
+instruction evaluation, so invalid regular DEBUG templates do not partially
+invoke the renderer. Unsupported closing syntax and missing Fragment options
+are rejected in every mode; MINI can already have rendered earlier nodes when
+such an error is encountered. Diagnostics do not interpret interpolation values
+or require uppercase tag names to be components. This is not a full HTML validator.
 
 The main test suite targets the default cached implementation; cache-specific
 tests do not apply to MINI. Diagnostic tests import the source directly using
