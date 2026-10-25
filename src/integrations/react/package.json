@@ -1,0 +1,6 @@
+{
+	"name": "htm_react",
+	"main": "index.js",
+	"types": "index.d.ts",
+	"type": "module"
+}

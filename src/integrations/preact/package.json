@@ -1,0 +1,6 @@
+{
+	"name": "htm_preact",
+	"main": "index.js",
+	"types": "index.d.ts",
+	"type": "module"
+}

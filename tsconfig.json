@@ -1,0 +1,17 @@
+// https://nodejs.org/docs/latest/api/typescript.html#type-stripping
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "strict": true,
+    "module": "nodenext",
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+    "erasableSyntaxOnly": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src/**/*.ts"]
+}
