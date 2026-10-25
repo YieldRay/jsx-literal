@@ -17,12 +17,12 @@ import type { Htm, Hyperscript, OperationList, TemplateResult } from './build.ts
 
 export type { Htm, Hyperscript, Props, TemplateResult, TemplateTag } from './build.ts';
 
-const CACHES = new Map<Hyperscript, Map<readonly string[], OperationList>>();
+const CACHES = new WeakMap<Hyperscript, WeakMap<readonly string[], OperationList>>();
 
 const regular = function<HResult, Values extends readonly unknown[]>(this: Hyperscript<HResult>, statics: readonly string[], ..._values: Values): TemplateResult<HResult, Values[number]> {
 	let cache = CACHES.get(this);
 	if (!cache) {
-		cache = new Map();
+		cache = new WeakMap();
 		CACHES.set(this, cache);
 	}
 	let built = cache.get(statics);

@@ -46,6 +46,25 @@ const PROPS_ASSIGN = 4;
 const PROP_SET = MODE_PROP_SET;
 const PROP_APPEND = MODE_PROP_APPEND;
 
+const setProp = (props: Props, name: PropertyKey, value: any): Props => {
+	// Keep ordinary props objects without invoking Object.prototype.__proto__.
+	if (name === '__proto__') {
+		Object.defineProperty(props, name, { value, writable: true, enumerable: true, configurable: true });
+	}
+	else props[name as keyof Props] = value;
+	return props;
+};
+
+const assignProps = (props: Props, source: unknown): Props => {
+	if (source != null) {
+		const object = Object(source);
+		for (const key of Reflect.ownKeys(object)) {
+			if (Object.prototype.propertyIsEnumerable.call(object, key)) setProp(props, key, object[key]);
+		}
+	}
+	return props;
+};
+
 // Validate before parsing so a bad MINI template cannot invoke h() partially.
 const validate = (statics: readonly string[]): void => {
 	let part = 0;
@@ -264,10 +283,10 @@ export const evaluate = <HResult>(h: Hyperscript<HResult>, built: OperationList,
 			args[0] = value;
 		}
 		else if (type === PROPS_ASSIGN) {
-			args[1] = Object.assign(args[1] || {}, value);
+			args[1] = assignProps(args[1] || {}, value);
 		}
 		else if (type === PROP_SET) {
-			(args[1] = args[1] || {})[built[++i]] = value;
+			args[1] = setProp(args[1] || {}, built[++i], value);
 		}
 		else if (type === PROP_APPEND) {
 			args[1][built[++i]] += (value + '');
@@ -331,7 +350,7 @@ const _build = function(this: Hyperscript | void, statics: readonly string[], ..
 		}
 		else if (mode === MODE_WHITESPACE && buffer === '...' && field) {
 			if (MINI) {
-				current[2] = Object.assign(current[2] || {}, fields[field]);
+				current[2] = assignProps(current[2] || {}, fields[field]);
 			}
 			else {
 				current.push(PROPS_ASSIGN, field, 0);
@@ -339,7 +358,7 @@ const _build = function(this: Hyperscript | void, statics: readonly string[], ..
 		}
 		else if (mode === MODE_WHITESPACE && buffer && !field) {
 			if (MINI) {
-				(current[2] = current[2] || {})[buffer] = true;
+				current[2] = setProp(current[2] || {}, buffer, true);
 			}
 			else {
 				current.push(PROP_SET, 0, true, buffer);
@@ -348,7 +367,7 @@ const _build = function(this: Hyperscript | void, statics: readonly string[], ..
 		else if (mode >= MODE_PROP_SET) {
 			if (MINI) {
 				if (mode === MODE_PROP_SET) {
-					(current[2] = current[2] || {})[propName] = field ? buffer ? (buffer + fields[field]) : fields[field] : buffer;
+					current[2] = setProp(current[2] || {}, propName, field ? buffer ? (buffer + fields[field]) : fields[field] : buffer);
 					mode = MODE_PROP_APPEND;
 				}
 				else if (field || buffer) {

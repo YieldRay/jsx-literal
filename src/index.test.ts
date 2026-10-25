@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import htm from './index.ts';
 import { build, evaluate, treeify } from './build.ts';
 import type { Build, OperationList, Props, TemplateResult, TreeNode } from './build.ts';
@@ -73,6 +74,52 @@ test('boolean, empty, concatenated and spread props', () => {
   assert.deepEqual(spread, { id: 'original', value: 3 });
 });
 
+test('spread __proto__ is an own data property without changing prototypes', () => {
+  const source = JSON.parse('{"__proto__":{"injected":true},"safe":1}');
+  const node = html`<a ...${source} />` as ReturnType<typeof h>;
+  assert.ok(node.props);
+  assert.equal(Object.getPrototypeOf(node.props), Object.prototype);
+  assert.equal(Object.hasOwn(node.props, '__proto__'), true);
+  assert.equal(node.props.__proto__, source.__proto__);
+  assert.equal(node.props.injected, undefined);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(node.props, '__proto__'), {
+    value: source.__proto__, enumerable: true, configurable: true, writable: true,
+  });
+  assert.equal(Object.hasOwn(Object.prototype, 'injected'), false);
+  assert.equal(Object.getPrototypeOf(source), Object.prototype);
+});
+
+test('static, dynamic, boolean and concatenated __proto__ props are preserved', () => {
+  const payload = { injected: true };
+  for (const [node, expected] of [
+    [html`<a __proto__ />`, true],
+    [html`<a __proto__="literal" />`, 'literal'],
+    [html`<a __proto__=${payload} />`, payload],
+    [html`<a __proto__="before${1}after" />`, 'before1after'],
+    [html`<a ...${JSON.parse('{"__proto__":1}')} __proto__="last" />`, 'last'],
+  ] as const) {
+    const props = (node as ReturnType<typeof h>).props;
+    assert.ok(props);
+    assert.equal(Object.getPrototypeOf(props), Object.prototype);
+    assert.equal(Object.hasOwn(props, '__proto__'), true);
+    assert.equal(props.__proto__, expected);
+  }
+});
+
+test('safe spreads preserve symbol keys, enumerability, getter reads and override order', () => {
+  const symbol = Symbol('prop');
+  let reads = 0;
+  const source = Object.create({ inherited: true }, {
+    hidden: { value: 'hidden', enumerable: false },
+    id: { get: () => { reads++; return 'first'; }, enumerable: true },
+    [symbol]: { value: 'symbol', enumerable: true },
+  });
+  const node = html`<a ...${source} ...${null} ...${undefined} ...${{ id: 'second' }} final />` as ReturnType<typeof h>;
+  assert.deepEqual(node.props, { id: 'second', [symbol]: 'symbol', final: true });
+  assert.equal(reads, 1);
+  assert.deepEqual((html`<a ...${'ab'} />` as ReturnType<typeof h>).props, { 0: 'a', 1: 'b' });
+});
+
 test('comments, whitespace and slash handling match the parser', () => {
   assert.deepEqual(
     html`<a path=/some/path>\n  before<!-- ${'ignored'} -->${null}\n  </a>`,
@@ -112,6 +159,45 @@ test('caches are isolated per hyperscript function', () => {
   assert.equal(render(), 1);
   tag = htm.bind(() => 2);
   assert.equal(render(), 2);
+});
+
+test('ordinary and frozen string arrays retain identity-based caches', () => {
+  const strings = Object.freeze(['<a value=', '><span /></a>']);
+  const first = html(strings, 1) as ReturnType<typeof h>;
+  const second = html(strings, 2) as ReturnType<typeof h>;
+  assert.deepEqual(first.props, { value: 1 });
+  assert.deepEqual(second.props, { value: 2 });
+  assert.equal(first.children[0], second.children[0]);
+  const equivalent = html([...strings], 3) as ReturnType<typeof h>;
+  assert.notEqual(first.children[0], equivalent.children[0]);
+  const staticStrings = ['<a />'];
+  assert.equal(html(staticStrings), html(staticStrings));
+});
+
+test('cache does not keep discarded hyperscript functions or template arrays alive', () => {
+  const result = spawnSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import htm from ${JSON.stringify(new URL('./index.ts', import.meta.url).href)};
+    const renderers = Array.from({ length: 20 }, () => {
+      const h = (tag, props, ...children) => ({ tag, props, children });
+      htm.bind(h)\`<div />\`;
+      return new WeakRef(h);
+    });
+    const html = htm.bind((tag, props, ...children) => ({ tag, props, children }));
+    const templates = Array.from({ length: 20 }, () => {
+      const strings = ['<div />'];
+      html(strings);
+      return new WeakRef(strings);
+    });
+    for (let i = 0; i < 12; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      global.gc();
+    }
+    assert.ok(renderers.every(ref => ref.deref() === undefined), 'cache retained discarded renderers');
+    assert.ok(templates.every(ref => ref.deref() === undefined), 'cache retained discarded template arrays');
+  `], { encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
 test('hyperscript receives and can modify staticness bits', () => {
