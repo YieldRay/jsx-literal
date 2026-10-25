@@ -1,20 +1,51 @@
 {
-  "name": "nodejs-minimal-ts-template",
+  "name": "htm2",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "description": "",
-  "main": "src/index.ts",
+  "main": "./dist/dev/index.js",
+  "module": "./dist/dev/index.js",
+  "types": "./dist/dev/index.d.ts",
+  "jsdelivr": "./dist/dev/index.js",
+  "unpkg": "./dist/dev/index.js",
+  "exports": {
+    ".": {
+      "development": {
+        "types": "./dist/dev/index.d.ts",
+        "default": "./dist/dev/index.js"
+      },
+      "production": {
+        "types": "./dist/prod/index.d.ts",
+        "default": "./dist/prod/index.js"
+      },
+      "types": "./dist/dev/index.d.ts",
+      "default": "./dist/dev/index.js"
+    },
+    "./dev": {
+      "types": "./dist/dev/index.d.ts",
+      "default": "./dist/dev/index.js"
+    },
+    "./prod": {
+      "types": "./dist/prod/index.d.ts",
+      "default": "./dist/prod/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
-    "src",
-    "dist"
+    "dist/dev",
+    "dist/prod"
   ],
   "scripts": {
-    "cli": "node src/cli.ts",
     "dev": "node --watch src/index.ts",
-    "test": "node --test src/*.test.ts",
+    "test": "node --expose-gc --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test src/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --declaration --sourceMap"
+    "build": "tsdown",
+    "build:dev": "tsdown --filter development",
+    "build:prod": "tsdown --filter production"
+  },
+  "prettier": {
+    "embeddedLanguageFormatting": "off"
   },
   "keywords": [],
   "author": "",
@@ -22,26 +53,9 @@
   "engines": {
     "node": ">=22.18.0"
   },
-  "bin": {
-    "cli-name": "./src/cli.ts"
-  },
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "@types/react": "^19.0.0",
-    "preact": "^10.29.8",
-    "react": "^19.3.1",
+    "tsdown": "^0.23.2",
     "typescript": "^7.0.2"
-  },
-  "peerDependencies": {
-    "preact": "^10.2.0",
-    "react": "^16.8.3 || ^17.0.0 || ^18.0.0 || ^19.0.0"
-  },
-  "peerDependenciesMeta": {
-    "preact": {
-      "optional": true
-    },
-    "react": {
-      "optional": true
-    }
   }
 }

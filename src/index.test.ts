@@ -1,644 +1,1214 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import htm from './index.ts';
-import { build, evaluate, treeify } from './build.ts';
-import type { Build, OperationList, Props, TemplateResult, TreeNode } from './build.ts';
-import { DEBUG, MINI } from './constants.ts';
-import { html as preactHtml } from './integrations/preact/index.ts';
-import { html as standaloneHtml, Fragment, useState } from './integrations/preact/standalone.ts';
-import { Fragment as PreactFragment } from 'preact';
-import { html as reactHtml } from './integrations/react/index.ts';
-import { Fragment as ReactFragment, isValidElement } from 'react';
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import htm from "./index.ts";
+import { build, evaluate, treeify } from "./build.ts";
+import type {
+  Build,
+  HtmOptions,
+  OperationList,
+  Props,
+  TemplateResult,
+  TemplateTag,
+  TreeNode,
+} from "./build.ts";
 
-const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({ tag, props, children });
-const html = htm.bind(h);
+const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({
+  tag,
+  props,
+  children,
+});
+type Node = ReturnType<typeof h>;
+const Fragment = Symbol("Fragment");
+const html = htm.bind(h, { Fragment });
+const Component = () => null;
+const jsx = h;
+
+function node(value: unknown): Node {
+  assert.ok(
+    value &&
+      typeof value === "object" &&
+      "tag" in value &&
+      "props" in value &&
+      "children" in value,
+  );
+  return value as Node;
+}
+
+function syntaxError(run: () => unknown, message?: RegExp): void {
+  assert.throws(
+    run,
+    (error) =>
+      error instanceof SyntaxError &&
+      /^HTM: /.test(error.message) &&
+      /template part \d+, offset \d+/.test(error.message) &&
+      (!message || message.test(error.message)),
+  );
+}
 
 function expectType<T>(_value: T): void {}
 
-// This function is compile-only: a MINI signature must not expose instructions.
-function checkMiniTypes(mini: Build<true>) {
-  const tag = mini.bind(h, { Fragment: Symbol('Fragment') });
-  const node = tag`<div />`;
-  expectType<TemplateResult<ReturnType<typeof h>>>(node);
-  // @ts-expect-error MINI returns rendered roots, not a packed instruction list.
-  expectType<OperationList>(node);
-  expectType<TemplateResult<ReturnType<typeof h>, null>>(tag`${null}`);
-  expectType<TemplateResult<ReturnType<typeof h>>>(tag`<></>`);
+function withEnvironment(environment: string, run: () => void): void {
+  const original = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = environment;
+    run();
+  } finally {
+    if (original === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = original;
+  }
 }
 
-test('template types include text, empty roots and inferred interpolation values', () => {
-  const staticResult = html`<div />`;
-  expectType<TemplateResult<ReturnType<typeof h>>>(staticResult);
-  // @ts-expect-error A template can return text, multiple roots or undefined.
-  expectType<ReturnType<typeof h>>(staticResult);
-  // @ts-expect-error Results must not silently degrade to any or unknown.
-  expectType<number>(staticResult);
-
-  const field = { arbitrary: true };
-  const fieldResult = html`${field}`;
-  expectType<TemplateResult<ReturnType<typeof h>, typeof field>>(fieldResult);
-  // @ts-expect-error Arbitrary root objects are not necessarily hyperscript nodes.
-  expectType<TemplateResult<ReturnType<typeof h>>>(fieldResult);
-  assert.equal(fieldResult, field);
-
-  const mixed = html`${null}${false}${42}${field}`;
-  expectType<TemplateResult<ReturnType<typeof h>, null | boolean | number | typeof field>>(mixed);
-  assert.deepEqual(mixed, [null, false, 42, field]);
-  expectType<OperationList>(build`<div />`);
-  assert.equal(typeof checkMiniTypes, 'function');
-});
-
-test('empty templates, text and multiple roots', () => {
-  assert.equal(html``, undefined);
-  assert.equal(html`hello`, 'hello');
-  assert.equal(html`${42}`, 42);
-  assert.deepEqual(html`before${42}after`, ['before', 42, 'after']);
-  assert.deepEqual(html`<a /><b></b>`, [h('a', null), h('b', null)]);
-});
-
-test('nested and dynamic tags preserve interpolation values', () => {
-  const Component = () => null;
-  const children = [1, 2];
-  assert.deepEqual(
-    html`<div><${Component} value=${children}>${children}</${Component}></div>`,
-    h('div', null, h(Component, { value: children }, children)),
-  );
-});
-
-test('multiline dynamic components preserve interpolated paths and reject legacy closing tags', () => {
-  const MyComponent = () => null;
-  const render = (id: unknown) => html`<${MyComponent}
-    href="/path/${id}"
-  ></${MyComponent}>`;
-  for (const id of [42, 0, '', 'a/b?x=y', '"/><injected>', null, undefined]) {
-    assert.deepEqual(render(id), h(MyComponent, { href: `/path/${id}` }));
-  }
-  assert.deepEqual(html`<${MyComponent}
-    href='/path/${42}'
-  />`, h(MyComponent, { href: '/path/42' }));
-  let calls = 0;
-  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); });
-  assert.throws(() => tag`<${MyComponent}
-    href="/path/${42}"
-  ><//>`, error => error instanceof SyntaxError && error.message.includes('<//>'));
-  assert.equal(calls, 0);
-});
-
-test('attribute assignments allow whitespace around equals without adding boolean props', () => {
-  const Component = () => null;
-  assert.deepEqual(html`<${Component}
-    disabled
-    href =
-      "/path/${42}"
-    title \t= 'hello'
-    value = ${null}
-    empty = ""
-  ></${Component}>`, h(Component, { disabled: true, href: '/path/42', title: 'hello', value: null, empty: '' }));
-  assert.deepEqual(html`<a "quoted name" \n= "value" "" = "empty" />`, h('a', { 'quoted name': 'value', '': 'empty' }));
-  assert.deepEqual(html`<a first second third />`, h('a', { first: true, second: true, third: true }));
-  assert.deepEqual(html`<a id = ${0} ...${{ title: 'spread' }} final />`, h('a', { id: 0, title: 'spread', final: true }));
-  assert.deepEqual(html`<a __proto__ \n= ${42} />`, h('a', Object.defineProperty({}, '__proto__', { value: 42, enumerable: true })));
-});
-
-test('unquoted values preserve literal equals across interpolation boundaries', () => {
-  const Component = () => null;
-  const render = (id: number) => html`<${Component} href=/path/${id}?q=a=b&empty= other=value></${Component}>`;
-  assert.deepEqual(render(1), h(Component, { href: '/path/1?q=a=b&empty=', other: 'value' }));
-  assert.deepEqual(render(2), h(Component, { href: '/path/2?q=a=b&empty=', other: 'value' }));
-  assert.deepEqual(html`<a data=a=b=c />`, h('a', { data: 'a=b=c' }));
-  assert.deepEqual(html`<a data=${'prefix'}=${'middle'}=suffix/>`, h('a', { data: 'prefix=middle=suffix' }));
-});
-
-test('treeify preserves multiline assignment and literal equals segments', () => {
-  const Component = () => null;
-  const built = build`<${Component}
-    href = "/path/${42}?a=b"
-    data = ${1}=${2}
-  ></${Component}>`;
-  const tree = treeify(built, [Component, 42, 1, 2, Component]) as TreeNode<unknown>;
-  assert.equal(tree.tag, Component);
-  assert.deepEqual(tree.props.map(prop => ({ ...(prop as object) })), [{ href: ['/path/', 42, '?a=b'], data: [1, '=', 2] }]);
-  assert.deepEqual(tree.children, []);
-});
-
-test('fragment options render empty, nested and dynamic shorthand fragments', () => {
-  const fragment = Symbol('Fragment');
-  const tag = htm.bind(h, { Fragment: fragment });
-  expectType<TemplateResult<ReturnType<typeof h>>>(tag`<></>`);
-  assert.deepEqual(tag`<></>`, h(fragment, null));
-  assert.deepEqual(tag`<>text<my-widget />${42}</>`, h(fragment, null, 'text', h('my-widget', null), 42));
-  assert.deepEqual(tag`<div><><><span /></></></div>`, h('div', null, h(fragment, null, h(fragment, null, h('span', null)))));
-  assert.deepEqual(tag`<${fragment}>text</${fragment}>`, h(fragment, null, 'text'));
-  assert.deepEqual(tag`<></><a />`, [h(fragment, null), h('a', null)]);
-  assert.deepEqual(tag`< ><span /></ >`, h(fragment, null, h('span', null)));
-  assert.deepEqual(tag`<a literal="<//>"><!-- <//> --></a>`, h('a', { literal: '<//>' }));
-});
-
-test('fragment options isolate caches and snapshot their binding configuration', () => {
-  const firstFragment = Symbol('first');
-  const secondFragment = Symbol('second');
-  const options = { Fragment: firstFragment };
-  const first = htm.bind(h, options);
-  const second = htm.bind(h, { Fragment: secondFragment });
-  options.Fragment = secondFragment;
-  const render = (tag: typeof first, value: number) => tag`<><span />${value}</>` as ReturnType<typeof h>;
-  const a = render(first, 1);
-  const b = render(first, 2);
-  const c = render(second, 3);
-  assert.equal(a.tag, firstFragment);
-  assert.equal(b.tag, firstFragment);
-  assert.equal(c.tag, secondFragment);
-  assert.equal(a.children[0], b.children[0]);
-  assert.notEqual(a.children[0], c.children[0]);
-  assert.deepEqual(b.children.slice(1), [2]);
-});
-
-test('shorthand fragments reject non-fragment closing syntax before regular rendering', () => {
-  let calls = 0;
-  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); }, { Fragment });
-  for (const strings of [
-    ['<div><//>'], ['<//>'], ['<div></>'], ['<></div>'], ['<><div></></>'],
-    ['<><//>'], ['<></', '>'],
+// Expected trees are the calls a classic JSX transform makes to its factory.
+// HTM-only syntax is isolated below rather than mistaken for JSX syntax.
+describe("JSX contract: element names and nesting", () => {
+  for (const name of [
+    "div",
+    "disabled",
+    "my-widget",
+    "CustomRendererTag",
+    "svg:path",
+    "UI.Button",
   ]) {
-    assert.throws(() => tag(strings, Fragment), SyntaxError);
+    test(`static tag ${name} reaches the factory without a whitelist`, () => {
+      assert.deepEqual(html([`<${name} />`]), jsx(name, null));
+      assert.deepEqual(html([`<${name}></${name}>`]), jsx(name, null));
+    });
   }
-  assert.equal(calls, 0);
-  assert.throws(() => tag`<>unfinished`, /Missing closing tag/);
-  assert.deepEqual(tag`<><div /></>`, h(Fragment, null, h('div', null)));
-});
 
-test('direct build and treeify preserve configured Fragment identities', () => {
-  const fragment = Symbol('Fragment');
-  const built = build.call({ Fragment: fragment }, ['<><a /></>']);
-  assert.deepEqual(treeify(built, []), {
-    tag: fragment, props: [], children: [{ tag: 'a', props: [], children: [] }],
+  for (const space of [" ", "\t", "\n  ", "\r\n"]) {
+    test(`leading tag whitespace ${JSON.stringify(space)} is ignored`, () => {
+      assert.deepEqual(
+        html([`<${space}disabled></${space}disabled>`]),
+        jsx("disabled", null),
+      );
+      assert.deepEqual(
+        html([`<${space}`, `></${space}`, ">"], Component, Component),
+        jsx(Component, null),
+      );
+    });
+  }
+
+  test("nested and sibling elements retain their order", () => {
+    assert.deepEqual(
+      html`<main>
+        <a /><b><c /></b>tail
+      </main>`,
+      jsx("main", null, jsx("a", null), jsx("b", null, jsx("c", null)), "tail"),
+    );
   });
-  assert.deepEqual(evaluate(h, built, [], []), [h(fragment, null, h('a', null))]);
-  assert.throws(() => build`<></>`, /Fragment option/);
-});
 
-test('unconfigured shorthand fragments fail before regular rendering but explicit Fragment tags work', () => {
-  let calls = 0;
-  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); });
-  assert.throws(() => tag`<a /><></>`, /Fragment option/);
-  assert.equal(calls, 0);
-  const fragment = Symbol('explicit');
-  assert.deepEqual(tag`<${fragment}></${fragment}>`, h(fragment, null));
-  assert.equal(calls, 1);
-});
-
-test('leading tag whitespace is ignored without restricting custom tag names', () => {
-  assert.deepEqual(html`< disabled />`, h('disabled', null));
-  assert.deepEqual(html`< disabled></disabled>`, h('disabled', null));
-  assert.deepEqual(html`< disabled></ disabled >`, h('disabled', null));
-  assert.deepEqual(html`< \n\tmy-widget disabled />`, h('my-widget', { disabled: true }));
-  assert.deepEqual(html`<Custom.Renderer /><svg:path />`, [h('Custom.Renderer', null), h('svg:path', null)]);
-  const Component = () => null;
-  assert.deepEqual(html`< ${Component}></${Component}>`, h(Component, null));
-  assert.deepEqual(html`< ${Component}></ ${Component}>`, h(Component, null));
-  assert.deepEqual(htm.call(h, ['< my-widget />']), h('my-widget', null));
-});
-
-test('boolean, empty, concatenated and spread props', () => {
-  const spread = { id: 'original', value: 3 };
-  assert.deepEqual(
-    html`<a disabled empty="" ...${spread} id="before${1}${2}after" />`,
-    h('a', { disabled: true, empty: '', value: 3, id: 'before12after' }),
-  );
-  assert.deepEqual(spread, { id: 'original', value: 3 });
-});
-
-test('spread __proto__ is an own data property without changing prototypes', () => {
-  const source = JSON.parse('{"__proto__":{"injected":true},"safe":1}');
-  const node = html`<a ...${source} />` as ReturnType<typeof h>;
-  assert.ok(node.props);
-  assert.equal(Object.getPrototypeOf(node.props), Object.prototype);
-  assert.equal(Object.hasOwn(node.props, '__proto__'), true);
-  assert.equal(node.props.__proto__, source.__proto__);
-  assert.equal(node.props.injected, undefined);
-  assert.deepEqual(Object.getOwnPropertyDescriptor(node.props, '__proto__'), {
-    value: source.__proto__, enumerable: true, configurable: true, writable: true,
+  test("function and class components preserve their identities", () => {
+    class ClassComponent {}
+    assert.deepEqual(
+      html`<${Component}><${ClassComponent} /></${Component}>`,
+      jsx(Component, null, jsx(ClassComponent, null)),
+    );
   });
-  assert.equal(Object.hasOwn(Object.prototype, 'injected'), false);
-  assert.equal(Object.getPrototypeOf(source), Object.prototype);
+
+  test("dynamic tags update when a cached template is reused", () => {
+    const Other = () => null;
+    const render = (type: unknown) => html`<${type}><span /></${type}>`;
+    assert.equal(node(render(Component)).tag, Component);
+    assert.equal(node(render(Other)).tag, Other);
+  });
+
+  test("multiline component paths do not interpret interpolated markup", () => {
+    const render = (id: unknown) => html`<${Component}
+      href="/path/${id}"
+    ></${Component}>`;
+    for (const id of [
+      0,
+      42,
+      "",
+      false,
+      null,
+      undefined,
+      "a/b?x=y",
+      '"/><injected>',
+    ]) {
+      assert.deepEqual(render(id), jsx(Component, { href: `/path/${id}` }));
+    }
+  });
 });
 
-test('static, dynamic, boolean and concatenated __proto__ props are preserved', () => {
-  const payload = { injected: true };
-  for (const [node, expected] of [
-    [html`<a __proto__ />`, true],
-    [html`<a __proto__="literal" />`, 'literal'],
-    [html`<a __proto__=${payload} />`, payload],
-    [html`<a __proto__="before${1}after" />`, 'before1after'],
-    [html`<a ...${JSON.parse('{"__proto__":1}')} __proto__="last" />`, 'last'],
+describe("JSX contract: fragments and binding options", () => {
+  test("empty shorthand fragment invokes the configured factory type", () => {
+    assert.deepEqual(html`<></>`, jsx(Fragment, null));
+  });
+
+  test("nested fragments retain their boundaries, children and ordering", () => {
+    assert.deepEqual(
+      html`<><a /><>text${42}</></>`,
+      jsx(Fragment, null, jsx("a", null), jsx(Fragment, null, "text", 42)),
+    );
+  });
+
+  test("fragment children may be arrays, falsy values or arbitrary objects", () => {
+    const array = [jsx("a", null)];
+    const value = { opaque: true };
+    assert.deepEqual(
+      html`<>${array}${null}${false}${0}${value}</>`,
+      jsx(Fragment, null, array, null, false, 0, value),
+    );
+  });
+
+  test("explicit interpolated Fragment works without configuration", () => {
+    assert.deepEqual(
+      htm.bind(h)`<${Fragment}>text</${Fragment}>`,
+      jsx(Fragment, null, "text"),
+    );
+  });
+
+  test("an explicit Fragment can carry key props like JSX", () => {
+    assert.deepEqual(
+      html`<${Fragment} key=${42}><a /></${Fragment}>`,
+      jsx(Fragment, { key: 42 }, jsx("a", null)),
+    );
+  });
+
+  test("whitespace around fragment delimiters does not create an empty tag", () => {
+    assert.deepEqual(html`< ><a /></ >`, jsx(Fragment, null, jsx("a", null)));
+  });
+
+  test("missing Fragment configuration is an error in either environment", () => {
+    syntaxError(() => htm.bind(h)`<></>`, /Fragment option/);
+  });
+
+  test("options are snapshotted and do not mix static nodes between bindings", () => {
+    const OtherFragment = Symbol("OtherFragment");
+    const options = { Fragment };
+    const first = htm.bind(h, options);
+    const other = htm.bind(h, { Fragment: OtherFragment });
+    options.Fragment = OtherFragment;
+    const render = (tag: TemplateTag<Node>, value: number) =>
+      node(tag`<><span />${value}</>`);
+    const a = render(first, 1);
+    const b = render(first, 2);
+    const c = render(other, 3);
+    assert.equal(a.tag, Fragment);
+    assert.equal(c.tag, OtherFragment);
+    assert.equal(a.children[0], b.children[0]);
+    assert.notEqual(a.children[0], c.children[0]);
+    assert.deepEqual(b.children.slice(1), [2]);
+  });
+
+  for (const [name, strings, values] of [
+    ["legacy anonymous close", ["<a><//>"], []],
+    ["legacy standalone close", ["<//>"], []],
+    ["legacy fragment close", ["<><//>"], []],
+    ["anonymous element close", ["<a></>"], []],
+    ["named shorthand fragment close", ["<></a>"], []],
+    ["element close crossing a fragment", ["<><a></></>"], []],
+    ["dynamic shorthand fragment close", ["<></", ">"], [Fragment]],
   ] as const) {
-    const props = (node as ReturnType<typeof h>).props;
+    test(`${name} is rejected in either environment`, () => {
+      syntaxError(() => html(strings, ...values));
+    });
+  }
+});
+
+describe("JSX contract: attributes and expressions", () => {
+  test("boolean and quoted attributes have JSX factory values", () => {
+    assert.deepEqual(
+      html`<input disabled checked empty="" title="text" className="box" />`,
+      jsx("input", {
+        disabled: true,
+        checked: true,
+        empty: "",
+        title: "text",
+        className: "box",
+      }),
+    );
+  });
+
+  test("adjacent quoted attributes remain separate, even without whitespace", () => {
+    assert.deepEqual(
+      html`<a x="1"y='2'suffix/>`,
+      jsx("a", { x: "1", y: "2", suffix: true }),
+    );
+    assert.deepEqual(
+      html`<a x="${42}"y="${false}"/>`,
+      jsx("a", { x: "42", y: "false" }),
+    );
+  });
+
+  test("duplicate attributes and spreads follow source-order overrides", () => {
+    assert.deepEqual(
+      html`<a x="first" ...${{ x: "spread", y: 1 }} x="last" y=${2} />`,
+      jsx("a", { x: "last", y: 2 }),
+    );
+  });
+
+  test("expression values retain identity rather than being serialized", () => {
+    const object = { a: 1 };
+    const array = [1, 2];
+    const symbol = Symbol("value");
+    const handler = () => null;
+    assert.deepEqual(
+      html`<a
+        object=${object}
+        array=${array}
+        symbol=${symbol}
+        onClick=${handler}
+      />`,
+      jsx("a", { object, array, symbol, onClick: handler }),
+    );
+  });
+
+  test("quoted objects use string coercion and do not become expression props", () => {
+    const value = { toString: () => "object-value" };
+    assert.deepEqual(
+      html`<a quoted="${value}" direct=${value} />`,
+      jsx("a", { quoted: "object-value", direct: value }),
+    );
+  });
+
+  test("string coercion errors propagate without replacing the error", () => {
+    const error = new Error("coercion failed");
+    const value = {
+      toString(): never {
+        throw error;
+      },
+    };
+    assert.throws(
+      () => html`<a quoted="${value}" />`,
+      (caught) => caught === error,
+    );
+  });
+
+  test("attribute concatenation converts buffered text before the next expression", () => {
+    for (const quoted of [false, true]) {
+      let version = 0;
+      const conversions: string[] = [];
+      const first = {
+        [Symbol.toPrimitive](hint: string) {
+          conversions.push(`first:${hint}`);
+          return `v${version}`;
+        },
+      };
+      const second = {
+        [Symbol.toPrimitive](hint: string) {
+          conversions.push(`second:${hint}`);
+          version++;
+          return "tail";
+        },
+      };
+      const strings = quoted
+        ? ['<a value="', "s", '" />']
+        : ["<a value=", "s", " />"];
+      for (let i = 0; i < 2; i++) {
+        version = 0;
+        conversions.length = 0;
+        assert.deepEqual(
+          html(strings, first, second),
+          jsx("a", { value: "v0stail" }),
+        );
+        assert.deepEqual(conversions, ["first:default", "second:default"]);
+      }
+    }
+  });
+
+  test("buffered concatenation propagates the first coercion error before later expressions", () => {
+    const error = new Error("first coercion failed");
+    let laterCalls = 0;
+    const first = {
+      [Symbol.toPrimitive](): never {
+        throw error;
+      },
+    };
+    const second = {
+      [Symbol.toPrimitive]() {
+        laterCalls++;
+        return "later";
+      },
+    };
+    assert.throws(
+      () => html`<a value=${first}s${second} />`,
+      (caught) => caught === error,
+    );
+    assert.equal(laterCalls, 0);
+  });
+
+  test("adjacent expressions preserve concatenation coercion order", () => {
+    const conversions: string[] = [];
+    const value = (name: string) => ({
+      [Symbol.toPrimitive](hint: string) {
+        conversions.push(`${name}:${hint}`);
+        return name;
+      },
+    });
+    assert.deepEqual(
+      html`<a value=${value("first")}${value("second")} />`,
+      jsx("a", { value: "firstsecond" }),
+    );
+    assert.deepEqual(conversions, ["second:default", "first:default"]);
+  });
+
+  for (const value of [undefined, null, false, true, 0, 42, "", "text"]) {
+    test(`expression prop preserves ${String(value)} while quoted interpolation is a string`, () => {
+      assert.deepEqual(
+        html`<a direct=${value} quoted="${value}" />`,
+        jsx("a", { direct: value, quoted: `${value}` }),
+      );
+    });
+  }
+
+  test("quoted concatenation includes all static and dynamic segments", () => {
+    assert.deepEqual(
+      html`<a href="/path/${42}?x=${0}" data="${1}${2}" />`,
+      jsx("a", { href: "/path/42?x=0", data: "12" }),
+    );
+  });
+
+  test("quoted delimiters and multiline values are literal data", () => {
+    assert.deepEqual(
+      html`<a title="<//> = / {literal} 'single'" data='"double"' />`,
+      jsx("a", { title: "<//> = / {literal} 'single'", data: '"double"' }),
+    );
+    assert.deepEqual(
+      html`<a
+        title="first
+second"
+      />`,
+      jsx("a", { title: "first\nsecond" }),
+    );
+  });
+
+  test("reserved-looking props are passed unchanged to the factory", () => {
+    const ref = { current: null };
+    assert.deepEqual(
+      html`<a key=${1} ref=${ref} children=${"prop"}>${"child"}</a>`,
+      jsx("a", { key: 1, ref, children: "prop" }, "child"),
+    );
+  });
+
+  test("every combination of assignment whitespace retains the same props", () => {
+    const whitespace = ["", " ", "\t", "\n  ", "\r\n"];
+    for (const before of whitespace)
+      for (const after of whitespace) {
+        for (const value of [
+          "",
+          0,
+          false,
+          null,
+          undefined,
+          "a/b?x=y",
+          '"/><injected>',
+        ]) {
+          const strings = [
+            "<",
+            "\n disabled href" + before + "=" + after + '"/path/',
+            '" value' + before + "=" + after,
+            "\n></",
+            ">",
+          ];
+          assert.deepEqual(
+            html(strings, Component, value, value, Component),
+            jsx(Component, {
+              disabled: true,
+              href: "/path/" + value,
+              value,
+            }),
+            JSON.stringify({ before, after, value }),
+          );
+        }
+      }
+  });
+});
+
+describe("JSX contract: spread props and prototype safety", () => {
+  test("multiple spreads copy own enumerable string and symbol keys only", () => {
+    const symbol = Symbol("prop");
+    const source = Object.create(
+      { inherited: true },
+      {
+        hidden: { value: "hidden", enumerable: false },
+        own: { value: "own", enumerable: true },
+        [symbol]: { value: 42, enumerable: true },
+      },
+    );
+    assert.deepEqual(
+      html`<a before ...${source} ...${{ own: "last" }} after />`,
+      jsx("a", { before: true, own: "last", [symbol]: 42, after: true }),
+    );
+  });
+
+  test("getters are read in source order on each dynamic render", () => {
+    const reads: string[] = [];
+    const source = {
+      get first() {
+        reads.push("first");
+        return 1;
+      },
+      get second() {
+        reads.push("second");
+        return 2;
+      },
+    };
+    const render = () => html`<a ...${source} />`;
+    assert.deepEqual(render(), jsx("a", { first: 1, second: 2 }));
+    render();
+    assert.deepEqual(reads, ["first", "second", "first", "second"]);
+  });
+
+  test("nullish, string and primitive spreads match object spread semantics", () => {
+    assert.deepEqual(
+      html`<a ...${null} ...${undefined} ...${false} ...${42} ...${"ab"} />`,
+      jsx("a", { 0: "a", 1: "b" }),
+    );
+  });
+
+  test("spread enumerability is checked before each property read", () => {
+    const source = {
+      get first() {
+        Object.defineProperty(source, "later", { enumerable: false });
+        return 1;
+      },
+      later: 2,
+    };
+    assert.deepEqual(html`<a ...${source} />`, jsx("a", { first: 1 }));
+  });
+
+  test("spreading does not mutate even frozen source objects", () => {
+    const source = Object.freeze({ first: 1 });
+    assert.deepEqual(
+      html`<a ...${source} first=${2} last />`,
+      jsx("a", { first: 2, last: true }),
+    );
+    assert.deepEqual(source, { first: 1 });
+  });
+
+  test("__proto__ from a spread remains an own data property", () => {
+    const source = JSON.parse('{"__proto__":{"injected":true},"safe":1}');
+    const props = node(html`<a ...${source} />`).props;
     assert.ok(props);
     assert.equal(Object.getPrototypeOf(props), Object.prototype);
-    assert.equal(Object.hasOwn(props, '__proto__'), true);
-    assert.equal(props.__proto__, expected);
-  }
-});
-
-test('safe spreads preserve symbol keys, enumerability, getter reads and override order', () => {
-  const symbol = Symbol('prop');
-  let reads = 0;
-  const source = Object.create({ inherited: true }, {
-    hidden: { value: 'hidden', enumerable: false },
-    id: { get: () => { reads++; return 'first'; }, enumerable: true },
-    [symbol]: { value: 'symbol', enumerable: true },
-  });
-  const node = html`<a ...${source} ...${null} ...${undefined} ...${{ id: 'second' }} final />` as ReturnType<typeof h>;
-  assert.deepEqual(node.props, { id: 'second', [symbol]: 'symbol', final: true });
-  assert.equal(reads, 1);
-  assert.deepEqual((html`<a ...${'ab'} />` as ReturnType<typeof h>).props, { 0: 'a', 1: 'b' });
-});
-
-test('comments, whitespace and slash handling match the parser', () => {
-  assert.deepEqual(
-    html`<a path=/some/path>\n  before<!-- ${'ignored'} -->${null}\n  </a>`,
-    h('a', { path: '/some/path' }, 'before', null),
-  );
-  assert.deepEqual(html`<a value=hello/>`, h('a', { value: 'hello' }));
-});
-
-test('comment terminators spanning interpolation boundaries preserve following roots', () => {
-  assert.deepEqual(html`<!-- -${'ignored'}->${'visible'}<b />`, ['visible', h('b', null)]);
-  assert.deepEqual(html`<div><!-- -${'-->'}-><span /></div>`, h('div', null, h('span', null)));
-  assert.deepEqual(html`<!-- --${null}><a />`, h('a', null));
-  assert.deepEqual(html`<!-- ${'-->'} still ignored -->${1}`, 1);
-});
-
-test('quoted attribute names follow parser boundaries', () => {
-  assert.deepEqual(html`<a "foo bar"="test" 'foo/bar'="value" />`, h('a', { 'foo bar': 'test', 'foo/bar': 'value' }));
-  assert.deepEqual(html`<a "x=y" ""="empty" />`, h('a', { 'x=y': true, '': 'empty' }));
-  assert.deepEqual(html`<a "<quoted>"="test" />`, h('a', { '<quoted>': 'test' }));
-});
-
-test('static children are cached while dynamic values update', () => {
-  const render = (value: number) => html`<div><span>static</span>${value}</div>`;
-  const first = render(1) as ReturnType<typeof h>;
-  const second = render(2) as ReturnType<typeof h>;
-  assert.notEqual(first, second);
-  assert.equal(first.children[0], second.children[0]);
-  assert.deepEqual(first.children.slice(1), [1]);
-  assert.deepEqual(second.children.slice(1), [2]);
-  const staticRender = () => html`<div>static</div>`;
-  assert.equal(staticRender(), staticRender());
-});
-
-test('caches are isolated per hyperscript function', () => {
-  let tag = htm.bind(() => 1);
-  const render = () => tag`<div />`;
-  assert.equal(render(), 1);
-  tag = htm.bind(() => 2);
-  assert.equal(render(), 2);
-});
-
-test('ordinary and frozen string arrays retain identity-based caches', () => {
-  const strings = Object.freeze(['<a value=', '><span /></a>']);
-  const first = html(strings, 1) as ReturnType<typeof h>;
-  const second = html(strings, 2) as ReturnType<typeof h>;
-  assert.deepEqual(first.props, { value: 1 });
-  assert.deepEqual(second.props, { value: 2 });
-  assert.equal(first.children[0], second.children[0]);
-  const equivalent = html([...strings], 3) as ReturnType<typeof h>;
-  assert.notEqual(first.children[0], equivalent.children[0]);
-  const staticStrings = ['<a />'];
-  assert.equal(html(staticStrings), html(staticStrings));
-});
-
-test('cache does not keep discarded hyperscript functions or template arrays alive', () => {
-  const result = spawnSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', `
-    import assert from 'node:assert/strict';
-    import htm from ${JSON.stringify(new URL('./index.ts', import.meta.url).href)};
-    const renderers = Array.from({ length: 20 }, () => {
-      const h = (tag, props, ...children) => ({ tag, props, children });
-      htm.bind(h)\`<div />\`;
-      return new WeakRef(h);
+    assert.equal(props.injected, undefined);
+    assert.equal(Object.hasOwn(Object.prototype, "injected"), false);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(props, "__proto__"), {
+      value: source.__proto__,
+      enumerable: true,
+      configurable: true,
+      writable: true,
     });
-    const html = htm.bind((tag, props, ...children) => ({ tag, props, children }));
+    assert.equal(Object.getPrototypeOf(source), Object.prototype);
+  });
+
+  for (const [name, render, expected] of [
+    ["boolean", () => html`<a __proto__ />`, true],
+    ["literal", () => html`<a __proto__="literal" />`, "literal"],
+    ["expression", () => html`<a __proto__=${42} />`, 42],
+    ["concatenation", () => html`<a __proto__="${1}after" />`, "1after"],
+    [
+      "override",
+      () => html`<a ...${JSON.parse('{"__proto__":1}')} __proto__="last" />`,
+      "last",
+    ],
+  ] as const) {
+    test(`__proto__ ${name} does not change the target prototype`, () => {
+      const props = node(render()).props;
+      assert.ok(props);
+      assert.equal(Object.getPrototypeOf(props), Object.prototype);
+      assert.equal(Object.hasOwn(props, "__proto__"), true);
+      assert.equal(props.__proto__, expected);
+    });
+  }
+
+  test("getter errors propagate unchanged", () => {
+    const error = new Error("getter failed");
+    const source = {
+      get value(): never {
+        throw error;
+      },
+    };
+    assert.throws(
+      () => html`<a ...${source} />`,
+      (caught) => caught === error,
+    );
+  });
+});
+
+describe("JSX contract: children and whitespace", () => {
+  test("single-line text preserves significant spaces", () => {
+    assert.deepEqual(
+      html`<a>  hello  world  </a>`,
+      jsx("a", null, "  hello  world  "),
+    );
+  });
+
+  for (const [source, expected] of [
+    ["<a>\n  hello\n    world\n</a>", "hello world"],
+    ["<a>hello\n  world</a>", "hello world"],
+    ["<a>hello\n\n  world</a>", "hello world"],
+    ["<a>\r\n\thello\r\n\tworld\r\n</a>", "hello world"],
+    ["<a>\thello\tworld</a>", " hello world"],
+    ["<a>\n  hello\nworld  </a>", "hello world  "],
+    ["<a>one\n\u00a0</a>", "one \u00a0"],
+  ] as const) {
+    test(`JSX text folding: ${JSON.stringify(source)}`, () => {
+      assert.deepEqual(html([source]), jsx("a", null, expected));
+    });
+  }
+
+  test("indentation-only lines do not become child nodes", () => {
+    assert.deepEqual(
+      html`<a>
+        <b />
+        <c />
+      </a>`,
+      jsx("a", null, jsx("b", null), jsx("c", null)),
+    );
+  });
+
+  test("explicit spaces survive between expression and element children", () => {
+    assert.deepEqual(
+      html`<a>${"hello"} ${"world"}<b /> tail</a>`,
+      jsx("a", null, "hello", " ", "world", jsx("b", null), " tail"),
+    );
+  });
+
+  test("interpolation values are opaque and arrays are not flattened", () => {
+    const array = [1, 2];
+    const object = { raw: true };
+    assert.deepEqual(
+      html`<a>${array}${object}${null}${undefined}${false}${0}</a>`,
+      jsx("a", null, array, object, null, undefined, false, 0),
+    );
+  });
+
+  test("interpolated markup remains a child, never template source", () => {
+    assert.deepEqual(
+      html`<a>${"<b /> &amp;"}${"</a><injected />"}</a>`,
+      jsx("a", null, "<b /> &amp;", "</a><injected />"),
+    );
+  });
+
+  test("literal braces and NUL characters do not represent expressions", () => {
+    assert.deepEqual(
+      html`<a>{literal}\0${"text"}</a>`,
+      jsx("a", null, "{literal}\0", "text"),
+    );
+  });
+});
+
+describe("HTM extensions: roots, unquoted values and comments", () => {
+  test("empty, text-only and multiple-root templates retain their API shape", () => {
+    assert.equal(html``, undefined);
+    assert.equal(html`hello`, "hello");
+    assert.equal(html`${42}`, 42);
+    assert.deepEqual(html`before${42}after`, ["before", 42, "after"]);
+    assert.deepEqual(html`<a /><b />`, [jsx("a", null), jsx("b", null)]);
+  });
+
+  test("adjacent expression values concatenate only within an attribute", () => {
+    assert.deepEqual(html`<a value=${1}${2} />`, jsx("a", { value: "12" }));
+    assert.deepEqual(html`${1}${2}`, [1, 2]);
+  });
+
+  test("unquoted values preserve equals and non-terminal slashes", () => {
+    assert.deepEqual(
+      html`<a href=/path/${42}?q=a=b&empty= other=value/>`,
+      jsx("a", {
+        href: "/path/42?q=a=b&empty=",
+        other: "value",
+      }),
+    );
+    assert.deepEqual(
+      html`<a value=/some/path/ ></a>`,
+      jsx("a", { value: "/some/path/" }),
+    );
+  });
+
+  test("quoted attribute names retain the documented generic factory extension", () => {
+    assert.deepEqual(
+      html`<a "foo bar"='value' 'foo/bar'="other" "" = "empty" "x=y" />`,
+      jsx("a", {
+        "foo bar": "value",
+        "foo/bar": "other",
+        "": "empty",
+        "x=y": true,
+      }),
+    );
+  });
+
+  test("explicit empty attribute names remain valid with literals and expressions", () => {
+    for (const name of ['""', "''"])
+      for (const space of ["", " ", "\n\t"]) {
+        assert.deepEqual(
+          html([`<a ${name}${space}=${space}"value" />`]),
+          jsx("a", { "": "value" }),
+        );
+        const value = { opaque: true };
+        assert.deepEqual(
+          html([`<a ${name}${space}=${space}`, " />"], value),
+          jsx("a", { "": value }),
+        );
+      }
+  });
+
+  test("HTML comments ignore interpolation content without coercing it", () => {
+    const value = {
+      toString(): never {
+        throw new Error("must not coerce comment");
+      },
+    };
+    assert.deepEqual(
+      html`<a><!-- ${value} --><b /></a>`,
+      jsx("a", null, jsx("b", null)),
+    );
+  });
+
+  test("comment terminators may span an interpolation boundary", () => {
+    assert.deepEqual(html`<!-- -${"ignored"}->${"visible"}<b />`, [
+      "visible",
+      jsx("b", null),
+    ]);
+    assert.deepEqual(
+      html`<a><!-- -${"-->"}-><b /></a>`,
+      jsx("a", null, jsx("b", null)),
+    );
+    assert.deepEqual(html`<!-- --${null}><a />`, jsx("a", null));
+    assert.deepEqual(html`<!-- ${"-->"} still ignored -->${1}`, 1);
+  });
+
+  test("template escapes are cooked by JavaScript, not the parser", () => {
+    assert.equal(html`\\unicode`, "\\unicode");
+    assert.equal(html`\u{1F600}`, "\u{1F600}");
+    assert.deepEqual(html`<a value="\0" />`, jsx("a", { value: "\0" }));
+  });
+
+  test("entities stay literal; use JavaScript characters instead of JSX entities", () => {
+    assert.deepEqual(
+      html`<a title="&amp;">&lt;&#65;</a>`,
+      jsx("a", { title: "&amp;" }, "&lt;&#65;"),
+    );
+    assert.deepEqual(
+      html`<a title=${"&"}>${"<A"}</a>`,
+      jsx("a", { title: "&" }, "<A"),
+    );
+  });
+});
+
+describe("Development diagnostics: malformed syntax", () => {
+  const invalid: [string, () => unknown, RegExp][] = [
+    ["missing close", () => html`<a>unfinished`, /Missing closing tag/],
+    ["extra close", () => html`<a /></a>`, /Unexpected closing tag/],
+    ["mismatched close", () => html`<a><b /></b>`, /Mismatched closing tag/],
+    ["nested mismatch", () => html`<a><b></a>`, /Mismatched closing tag/],
+    ["unterminated opening tag", () => html`<a`, /Unterminated opening tag/],
+    [
+      "unterminated dynamic element",
+      () => html`<${Component}>`,
+      /Missing closing tag for <\$\{\.\.\.\}>/,
+    ],
+    [
+      "unterminated closing tag",
+      () => html`<a></a`,
+      /Expected > after closing tag/,
+    ],
+    ["unterminated self close", () => html`<a /`, /Expected \/>/],
+    [
+      "unterminated self close after whitespace",
+      () => html`<a / `,
+      /Expected \/>/,
+    ],
+    [
+      "content after self close slash",
+      () => html`<a / invalid>`,
+      /Expected \/>/,
+    ],
+    ["interpolation in self close", () => html`<a /${1}>`, /Expected \/>/],
+    ["tag with equals", () => html`<a=b />`, /Invalid tag name/],
+    ["tag with quotes", () => html`<"a" />`, /Invalid tag name/],
+    ["tag with less than", () => html`<a<b />`, /Invalid tag name/],
+    ["slash in tag", () => html`<a/b />`, /Expected \/>/],
+    ["opening tag in attrs", () => html`<a <b />`, /Unexpected </],
+    [
+      "dynamic name",
+      () => html`<a ${"name"}=value />`,
+      /Dynamic attribute names/,
+    ],
+    [
+      "dynamic name after boolean prop",
+      () => html`<a disabled ${"name"}=value />`,
+      /Dynamic attribute names/,
+    ],
+    [
+      "dynamic quoted name",
+      () => html`<a "prefix${"name"}" />`,
+      /Dynamic attribute names/,
+    ],
+    [
+      "dynamic tag prefix",
+      () => html`<prefix${Component} />`,
+      /single \$\{\.\.\.\} expression/,
+    ],
+    [
+      "dynamic tag suffix",
+      () => html`<${Component}suffix />`,
+      /single \$\{\.\.\.\} expression/,
+    ],
+    [
+      "consecutive tag fields",
+      () => html`<${Component}${Component} />`,
+      /single \$\{\.\.\.\} expression/,
+    ],
+    [
+      "spread suffix",
+      () => html`<a ...${{}}suffix />`,
+      /Expected whitespace after/,
+    ],
+    [
+      "consecutive spread fields",
+      () => html`<a ...${{}}${{}} />`,
+      /Expected whitespace after/,
+    ],
+    [
+      "closing props",
+      () => html`<a></a disabled>`,
+      /Expected > after closing tag/,
+    ],
+    [
+      "quoted closing name",
+      () => html`<a></"a">`,
+      /Expected > after closing tag/,
+    ],
+    [
+      "slash after closing name",
+      () => html`<a></a/>`,
+      /<\/\/> is not supported/,
+    ],
+    [
+      "closing dynamic prefix",
+      () => html`<a></prefix${"a"}>`,
+      /Expected > after closing tag/,
+    ],
+    [
+      "closing dynamic suffix",
+      () => html`<a></${"a"}suffix>`,
+      /Expected > after closing tag/,
+    ],
+    [
+      "consecutive closing fields",
+      () => html`<a></${"a"}${"a"}>`,
+      /Expected > after closing tag/,
+    ],
+    ["line comment", () => html`<a // comment\n />`, /JS-style comments/],
+    ["block comment", () => html`<a /* comment */ />`, /JS-style comments/],
+    [
+      "JSX expression syntax",
+      () => html`<a value={expression} />`,
+      /use \$\{\.\.\.\} instead/,
+    ],
+    ["missing value", () => html`<a value= />`, /Expected an attribute value/],
+    [
+      "missing attribute name",
+      () => html`<a ="value" />`,
+      /Expected an attribute name/,
+    ],
+    [
+      "missing name after quoted prop",
+      () => html`<a x="1"="2" />`,
+      /Expected an attribute name/,
+    ],
+    [
+      "missing name after prop whitespace",
+      () => html`<a x="1" \n ="2" />`,
+      /Expected an attribute name/,
+    ],
+    [
+      "missing name with expression",
+      () => html`<a =${42} />`,
+      /Expected an attribute name/,
+    ],
+    [
+      "missing name after spread",
+      () => html`<a ...${{ id: 1 }} ="value" />`,
+      /Expected an attribute name/,
+    ],
+    [
+      "missing multiline value",
+      () => html`<a value = \n >`,
+      /Expected an attribute value/,
+    ],
+    ["unquoted nested tag", () => html`<a value=<b />`, /Unexpected </],
+    [
+      "unterminated value quote",
+      () => html`<a value = \n "unfinished`,
+      /Unterminated quoted attribute value/,
+    ],
+    [
+      "unterminated name quote",
+      () => html`<a "unfinished />`,
+      /Unterminated quoted attribute name/,
+    ],
+    [
+      "unterminated single name quote",
+      () => html`<a 'unfinished />`,
+      /Unterminated quoted attribute name/,
+    ],
+    ["empty boolean name", () => html`<a "" />`, /Expected an attribute name/],
+    [
+      "unterminated comment",
+      () => html`<a><!-- unfinished`,
+      /Unterminated HTML comment/,
+    ],
+    ["declaration", () => html`<!DOCTYPE html>`, /Only <!--/],
+    ["incomplete comment prefix", () => html`<!->`, /Only <!--/],
+    ["empty static array", () => html([]), /at least one static part/],
+    [
+      "non-string static",
+      () => Reflect.apply(html, null, [[42]]),
+      /static parts must be strings/,
+    ],
+    [
+      "holey static array",
+      () => html(new Array<string>(1)),
+      /static parts must be strings/,
+    ],
+    ["invalid numeric escape", () => html`\8`, /invalid escape sequences/],
+    [
+      "invalid unicode escape",
+      () => html`\unicode`,
+      /invalid escape sequences/,
+    ],
+    [
+      "empty unicode escape",
+      () => html`<a />${1}\u{}`,
+      /template part 2, offset 1/,
+    ],
+    [
+      "out of range unicode",
+      () => html`\u{110000}`,
+      /invalid escape sequences/,
+    ],
+  ];
+  for (const [name, render, message] of invalid) {
+    test(name, () => {
+      withEnvironment("development", () => {
+        syntaxError(render, message);
+        syntaxError(render, message);
+      });
+    });
+  }
+
+  test("failure happens before factory calls and does not poison a reused template array", () => {
+    withEnvironment("development", () => {
+      let calls = 0;
+      const tag = htm.bind(
+        (...args: Parameters<typeof h>) => {
+          calls++;
+          return h(...args);
+        },
+        { Fragment },
+      );
+      const strings = ["<a /><b>unfinished"];
+      syntaxError(() => tag(strings));
+      syntaxError(() => tag(strings));
+      assert.equal(calls, 0);
+      strings[0] = "<a /><b />";
+      assert.deepEqual(tag(strings), [jsx("a", null), jsx("b", null)]);
+      assert.equal(calls, 2);
+    });
+  });
+
+  test("invalid cooked strings fail before any partially built node renders", () => {
+    withEnvironment("development", () => {
+      let calls = 0;
+      const tag = htm.bind((...args: Parameters<typeof h>) => {
+        calls++;
+        return h(...args);
+      });
+      syntaxError(() => tag`<a />${1}\xZZ`, /template part 2, offset 1/);
+      assert.equal(calls, 0);
+    });
+  });
+});
+
+describe("Environment and cache contract", () => {
+  test("NODE_ENV controls syntax diagnostics without changing rendering", () => {
+    for (const environment of ["development", "production"]) {
+      withEnvironment(environment, () => {
+        const tag = htm.bind(h, { Fragment });
+        assert.deepEqual(
+          tag`<><a value=${42} /></>`,
+          jsx(Fragment, null, jsx("a", { value: 42 })),
+        );
+        if (environment === "development")
+          syntaxError(() => tag`<a></b>`, /Mismatched closing tag/);
+        else assert.deepEqual(tag`<a></b>`, jsx("a", null));
+      });
+    }
+  });
+
+  test("static nodes are reused across calls", () => {
+    const render = () => html`<a><b /></a>`;
+    assert.equal(render(), render());
+  });
+
+  test("dynamic parents update while static descendants retain identity", () => {
+    const render = (value: number) =>
+      node(html`<a value=${value}><b />${value}</a>`);
+    const first = render(1);
+    const second = render(2);
+    assert.notEqual(first, second);
+    assert.equal(first.children[0], second.children[0]);
+    assert.deepEqual(second.props, { value: 2 });
+    assert.deepEqual(second.children.slice(1), [2]);
+  });
+
+  test("ordinary and frozen arrays are accepted and keyed by identity", () => {
+    for (const strings of [["<a><b /></a>"], Object.freeze(["<a><b /></a>"])]) {
+      const a = node(html(strings));
+      const b = node(html(strings));
+      const c = node(html([...strings]));
+      assert.equal(a, b);
+      assert.notEqual(a.children[0], c.children[0]);
+    }
+  });
+
+  test("cache keys include the factory identity", () => {
+    const first = htm.bind(() => 1);
+    const second = htm.bind(() => 2);
+    const render = (tag: typeof first) => tag`<a />`;
+    assert.equal(render(first), 1);
+    assert.equal(render(second), 2);
+  });
+
+  test("dynamic spread changes do not mutate earlier results", () => {
+    const render = (props: Props) => node(html`<a ...${props} />`);
+    const first = render({ id: 1 });
+    const second = render({ id: 2 });
+    assert.deepEqual(first.props, { id: 1 });
+    assert.deepEqual(second.props, { id: 2 });
+  });
+
+  test("renderer errors propagate by identity", () => {
+    const error = new Error("renderer failed");
+    const tag = htm.bind(() => {
+      throw error;
+    });
+    assert.throws(
+      () => tag`<a />`,
+      (caught) => caught === error,
+    );
+  });
+
+  test("direct call and bind both preserve factory behavior", () => {
+    assert.deepEqual(
+      htm.call(h, ["<a value=", " />"], 42),
+      jsx("a", { value: 42 }),
+    );
+    assert.deepEqual(htm.bind(h)`<a />`, jsx("a", null));
+  });
+});
+
+describe("Compiler helper contract", () => {
+  test("treeify retains field identities, spread positions and property segments", () => {
+    const field = { expression: true };
+    const spread = { id: 1 };
+    const built = build`<a href="1${field}" ...${spread}><${Component} /></a>`;
+    const tree = treeify(built, [
+      field,
+      spread,
+      Component,
+    ]) as TreeNode<unknown>;
+    assert.equal(tree.tag, "a");
+    assert.deepEqual({ ...(tree.props[0] as object) }, { href: ["1", field] });
+    assert.equal(Object.getPrototypeOf(tree.props[0]), null);
+    assert.equal(tree.props[1], spread);
+    assert.deepEqual(tree.children, [
+      { tag: Component, props: [], children: [] },
+    ]);
+  });
+
+  test("treeify preserves multiline assignments and literal equals", () => {
+    const tree = treeify(
+      build`<${Component}
+      href = "/path/${42}?a=b"
+      data = ${1}=${2}
+    ></${Component}>`,
+      [Component, 42, 1, 2, Component],
+    ) as TreeNode<unknown>;
+    assert.equal(tree.tag, Component);
+    assert.deepEqual(
+      { ...(tree.props[0] as object) },
+      { href: ["/path/", 42, "?a=b"], data: [1, "=", 2] },
+    );
+  });
+
+  test("interpolation-only quoted props retain their string-coercion segment", () => {
+    const field = { value: 42 };
+    const tree = treeify(build`<a quoted="${field}" direct=${field} />`, [
+      field,
+      field,
+    ]) as TreeNode<unknown>;
+    assert.deepEqual(
+      { ...(tree.props[0] as object) },
+      { quoted: ["", field], direct: [field] },
+    );
+  });
+
+  test("treeify joins appended static and dynamic attribute segments", () => {
+    const field = { value: 42 };
+    const tree = treeify(build`<a value="before${field}after" />`, [
+      field,
+    ]) as TreeNode<unknown>;
+    assert.deepEqual(
+      { ...(tree.props[0] as object) },
+      { value: ["before", field, "after"] },
+    );
+  });
+
+  test("build supports configured Fragment without importing the tag entry", () => {
+    const built = build.call({ Fragment }, ["<><a /></>"]);
+    assert.deepEqual(treeify(built, []), {
+      tag: Fragment,
+      props: [],
+      children: [{ tag: "a", props: [], children: [] }],
+    });
+    assert.deepEqual(evaluate(h, built, [], []), [
+      jsx(Fragment, null, jsx("a", null)),
+    ]);
+    syntaxError(() => build`<></>`, /Fragment option/);
+  });
+
+  test("empty and multiple-root instruction lists keep their result shape", () => {
+    assert.equal(treeify(build``, []), undefined);
+    assert.deepEqual(treeify(build`<a /><b />`, []), [
+      { tag: "a", props: [], children: [] },
+      { tag: "b", props: [], children: [] },
+    ]);
+  });
+
+  test("treeify types require guarding empty results and opaque Fragment tags", () => {
+    const empty = treeify(build``, []);
+    expectType<TemplateResult<TreeNode<never>>>(empty);
+    // @ts-expect-error An empty template can return undefined.
+    expectType<string | TreeNode<never> | (string | TreeNode<never>)[]>(empty);
+    assert.equal(empty, undefined);
+
+    for (const Fragment of [
+      Symbol("Fragment"),
+      () => null,
+      { fragment: true },
+      42,
+    ]) {
+      const built = build.call({ Fragment }, ["<></>"]);
+      const result = treeify(built, []);
+      assert.ok(result && typeof result === "object" && !Array.isArray(result));
+      expectType<unknown>(result.tag);
+      // @ts-expect-error Configured Fragment types are not restricted to strings.
+      expectType<string>(result.tag);
+      assert.equal(result.tag, Fragment);
+    }
+  });
+
+  test("treeify preserves text and opaque child fields without rendering them", () => {
+    const field = { opaque: true };
+    assert.deepEqual(treeify(build`<a>text${field}</a>`, [field]), {
+      tag: "a",
+      props: [],
+      children: ["text", field],
+    });
+  });
+
+  test("evaluate reuses instructions without capturing dynamic values", () => {
+    const built = build`<a value=${1}><b /></a>`;
+    const first = evaluate(h, built, [null, 1], []);
+    const second = evaluate(h, built, [null, 2], []);
+    assert.deepEqual(first, [jsx("a", { value: 1 }, jsx("b", null))]);
+    assert.deepEqual(second, [jsx("a", { value: 2 }, jsx("b", null))]);
+    assert.equal(first[0].children[0], second[0].children[0]);
+  });
+
+  test("factory staticness bits are the documented optimization hook", () => {
+    const flags = htm.bind(function (this: OperationList) {
+      return this[0];
+    });
+    assert.equal(flags`<a><b /></a>`, 0);
+    assert.equal(flags`<a x=${1}><b /></a>`, 1);
+    assert.equal(flags`<a><b x=${1} /></a>`, 2);
+    assert.equal(flags`<a x=${1}><b x=${1} /></a>`, 3);
+    const forced = htm.bind(function (
+      this: OperationList,
+      tag,
+      props,
+      ...children
+    ) {
+      this[0] &= ~3;
+      return h(tag, props, ...children);
+    });
+    const render = (value: number) => forced`<a>${value}</a>`;
+    assert.equal(render(1), render(2));
+  });
+});
+
+describe("TypeScript public API", () => {
+  test("root unions retain inferred factory and interpolation types", () => {
+    const result = html`<a />`;
+    expectType<TemplateResult<Node>>(result);
+    // @ts-expect-error A template may also return text, multiple roots or undefined.
+    expectType<Node>(result);
+    // @ts-expect-error Results must not silently degrade to any.
+    expectType<number>(result);
+    const value = { opaque: true };
+    const field = html`${value}`;
+    expectType<TemplateResult<Node, typeof value>>(field);
+    // @ts-expect-error Arbitrary fields are not necessarily hyperscript nodes.
+    expectType<TemplateResult<Node>>(field);
+    expectType<TemplateResult<Node, null | boolean | number | typeof value>>(
+      html`${null}${false}${42}${value}`,
+    );
+    assert.equal(field, value);
+  });
+
+  test("options and compiler signatures remain usable without widening roots", () => {
+    const options: HtmOptions = { Fragment };
+    expectType<TemplateTag<Node>>(htm.bind(h, options));
+    expectType<Build>(build);
+  });
+});
+
+describe("Memory", () => {
+  test("discarded factory, template and Fragment bindings can be collected", async () => {
+    const gc = global.gc;
+    assert.ok(gc, "Run tests with --expose-gc");
+    const factories = Array.from({ length: 20 }, () => {
+      const factory = (
+        tag: unknown,
+        props: Props | null,
+        ...children: unknown[]
+      ) => ({ tag, props, children });
+      htm.bind(factory)(["<a />"]);
+      return new WeakRef(factory);
+    });
+    const html = htm.bind(h);
     const templates = Array.from({ length: 20 }, () => {
-      const strings = ['<div />'];
+      const strings = ["<a />"];
       html(strings);
       return new WeakRef(strings);
     });
     const fragments = Array.from({ length: 20 }, () => {
       const Fragment = () => null;
-      const tag = htm.bind((tag, props, ...children) => ({ tag, props, children }), { Fragment });
-      tag(['<></>']);
+      htm.bind(h, { Fragment })(["<></>"]);
       return new WeakRef(Fragment);
     });
     for (let i = 0; i < 12; i++) {
-      await new Promise(resolve => setTimeout(resolve, 5));
-      global.gc();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      gc();
     }
-    assert.ok(renderers.every(ref => ref.deref() === undefined), 'cache retained discarded renderers');
-    assert.ok(templates.every(ref => ref.deref() === undefined), 'cache retained discarded template arrays');
-    assert.ok(fragments.every(ref => ref.deref() === undefined), 'cache retained discarded fragment bindings');
-  `], { encoding: 'utf8', timeout: 10000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-});
-
-test('hyperscript receives and can modify staticness bits', () => {
-  const flags = htm.bind(function(this: OperationList) { return this[0]; });
-  assert.equal(flags`<div><a /></div>`, 0);
-  assert.equal(flags`<div x=${1}><a /></div>`, 1);
-  assert.equal(flags`<div><a x=${1} /></div>`, 2);
-  assert.equal(flags`<div x=${1}><a x=${1} /></div>`, 3);
-
-  const forcedStatic = htm.bind(function(this: OperationList, tag, props, ...children) {
-    this[0] &= ~3;
-    return h(tag, props, ...children);
+    assert.ok(
+      factories.every((ref) => ref.deref() === undefined),
+      "retained factories",
+    );
+    assert.ok(
+      templates.every((ref) => ref.deref() === undefined),
+      "retained templates",
+    );
+    assert.ok(
+      fragments.every((ref) => ref.deref() === undefined),
+      "retained Fragment bindings",
+    );
   });
-  const render = (value: number) => forcedStatic`<div>${value}</div>`;
-  const first = render(1);
-  assert.equal(render(2), first);
-});
-
-test('treeify preserves property segments, spreads and nested fields', () => {
-  const field = { name: 'expression' };
-  const spread = { name: 'spread' };
-  const dynamicTag = { name: 'tag' };
-  const built = build`<div href="1${field}" ...${spread}><${dynamicTag} /></div>`;
-  const tree = treeify(built, [field, spread, dynamicTag]) as TreeNode<typeof field>;
-  assert.equal(tree.tag, 'div');
-  assert.equal(Object.getPrototypeOf(tree.props[0]), null);
-  assert.deepEqual({ ...tree.props[0] }, { href: ['1', field] });
-  assert.equal(tree.props[1], spread);
-  assert.deepEqual(tree.children, [{ tag: dynamicTag, props: [], children: [] }]);
-  assert.equal(treeify(build``, []), undefined);
-  assert.deepEqual(treeify(build`<a /><b />`, []), [
-    { tag: 'a', props: [], children: [] },
-    { tag: 'b', props: [], children: [] },
-  ]);
-});
-
-test('evaluate reuses operation lists without capturing dynamic props', () => {
-  const built = build`<div id=${1}><span /></div>`;
-  const first = evaluate(h, built, [null, 1], []);
-  const second = evaluate(h, built, [null, 2], []);
-  assert.deepEqual(first, [h('div', { id: 1 }, h('span', null))]);
-  assert.deepEqual(second, [h('div', { id: 2 }, h('span', null))]);
-  assert.equal(first[0].children[0], second[0].children[0]);
-});
-
-test('Preact and standalone integrations use the local implementation', () => {
-  const node = preactHtml`<div id=${'preact'}>hello</div>`;
-  assert.ok(node && typeof node === 'object' && !Array.isArray(node));
-  assert.equal(node.type, 'div');
-  assert.deepEqual(node.props, { id: 'preact', children: 'hello' });
-  const standaloneNode = standaloneHtml`<span>standalone</span>`;
-  assert.ok(standaloneNode && typeof standaloneNode === 'object' && !Array.isArray(standaloneNode));
-  assert.equal(standaloneNode.type, 'span');
-  assert.equal(typeof useState, 'function');
-});
-
-test('standalone exports the Preact Fragment for explicit fragment templates', () => {
-  expectType<typeof PreactFragment>(Fragment);
-  assert.equal(Fragment, PreactFragment);
-  const node = standaloneHtml`<${Fragment}><div />text<span /></${Fragment}>`;
-  assert.ok(node && typeof node === 'object' && !Array.isArray(node) && 'type' in node && 'props' in node);
-  assert.equal(node.type, PreactFragment);
-  const children = node.props.children;
-  assert.ok(Array.isArray(children));
-  assert.equal(children.length, 3);
-  assert.equal(children[0].type, 'div');
-  assert.equal(children[1], 'text');
-  assert.equal(children[2].type, 'span');
-  assert.deepEqual(Fragment({ children }), children);
-});
-
-test('React integration produces valid elements', () => {
-  const node = reactHtml`<div id=${'react'}>hello</div>`;
-  assert.ok(node && typeof node === 'object' && !Array.isArray(node));
-  assert.ok(isValidElement(node));
-  assert.equal(node.type, 'div');
-  assert.deepEqual(node.props, { id: 'react', children: 'hello' });
-});
-
-test('React and Preact integrations configure shorthand Fragment rendering', () => {
-  for (const tag of [preactHtml, standaloneHtml]) {
-    const node = tag`<><span />text</>`;
-    assert.ok(node && typeof node === 'object' && !Array.isArray(node));
-    assert.equal(node.type, PreactFragment);
-    assert.ok(Array.isArray(node.props.children));
-    assert.equal(node.props.children[0].type, 'span');
-    assert.equal(node.props.children[1], 'text');
-  }
-  const node = reactHtml`<><span />text</>`;
-  assert.ok(node && typeof node === 'object' && !Array.isArray(node));
-  assert.ok(isValidElement(node));
-  assert.equal(node.type, ReactFragment);
-  assert.ok('children' in node.props);
-  assert.ok(Array.isArray(node.props.children));
-  assert.equal(node.props.children[0].type, 'span');
-  assert.equal(node.props.children[1], 'text');
-});
-
-test('build flags default to cached rendering with diagnostics', () => {
-  assert.equal(MINI, false);
-  assert.equal(DEBUG, true);
-});
-
-for (const mini of [false, true]) {
-  for (const debug of [false, true]) {
-    test(`diagnostics are enabled only for regular DEBUG builds (MINI=${mini}, DEBUG=${debug})`, () => {
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-        import assert from 'node:assert/strict';
-        import { registerHooks } from 'node:module';
-        const constants = ${JSON.stringify(new URL('./constants.ts', import.meta.url).href)};
-        registerHooks({
-          load(url, context, nextLoad) {
-            const result = nextLoad(url, context);
-            return url === constants
-              ? { ...result, source: 'export const MINI = ${mini}; export const DEBUG = ${debug};' }
-              : result;
-          },
-        });
-        const { build } = await import(${JSON.stringify(new URL('./build.ts', import.meta.url).href)});
-        const h = (tag, props, ...children) => ({ tag, props, children });
-        const DirectFragment = Symbol('DirectFragment');
-        if (${mini}) assert.deepEqual(build.bind(h, { Fragment: DirectFragment })(['<></>']), h(DirectFragment, null));
-        const { default: htm } = await import(${JSON.stringify(new URL('./index.ts', import.meta.url).href)});
-        let calls = 0;
-        const html = htm.bind((...args) => { calls++; return h(...args); });
-        const invalid = () => html(['<div /><span></wrong>']);
-        if (${debug} && !${mini}) {
-          assert.throws(invalid, SyntaxError);
-          assert.equal(calls, 0);
-          assert.throws(() => html([]), SyntaxError);
-          assert.throws(() => html([undefined]), SyntaxError);
-        } else {
-          assert.deepEqual(invalid(), [h('div', null), h('span', null)]);
-          assert.equal(calls, 2);
-          assert.equal(html([]), undefined);
-          assert.throws(() => html([undefined]), TypeError);
-        }
-        assert.deepEqual(html(['<div><!-- -', '-><span /></div>'], 'ignored'), h('div', null, h('span', null)));
-        const props = html(['<a __proto__=', ' />'], { injected: true }).props;
-        assert.equal(Object.getPrototypeOf(props), Object.prototype);
-        assert.equal(Object.hasOwn(props, '__proto__'), true);
-        assert.deepEqual(props.__proto__, { injected: true });
-        const Fragment = Symbol('Fragment');
-        const fragmentHtml = htm.bind(h, { Fragment });
-        assert.deepEqual(fragmentHtml(['<>< my-widget /><>text</></>']), h(Fragment, null, h('my-widget', null), h(Fragment, null, 'text')));
-        assert.deepEqual(fragmentHtml(['< ', '>text</', '>'], Fragment, Fragment), h(Fragment, null, 'text'));
-        assert.throws(() => html(['<></>']), /Fragment option/);
-        assert.throws(() => fragmentHtml(['<div><//>']), error => error instanceof SyntaxError && error.message.includes('<//>'));
-        assert.throws(() => fragmentHtml(['<div></>']), /Fragment/);
-        assert.throws(() => fragmentHtml(['<></div>']), /Fragment/);
-        const strings = ['<><span />', '</>'];
-        const first = fragmentHtml(strings, 1);
-        const second = fragmentHtml(strings, 2);
-        assert.deepEqual(second, h(Fragment, null, h('span', null), 2));
-        assert.equal(first.children[0] === second.children[0], !${mini});
-        const OtherFragment = Symbol('OtherFragment');
-        const other = htm.bind(h, { Fragment: OtherFragment });
-        assert.equal(other(strings, 3).tag, OtherFragment);
-        const Component = () => null;
-        const whitespaces = ['', ' ', '\\t', '\\n  ', '\\r\\n'];
-        for (const before of whitespaces) for (const after of whitespaces) {
-          for (const value of ['', 0, false, null, undefined, 'a/b?x=y', '"/><injected>']) {
-            assert.deepEqual(html([
-              '<', '\\n disabled href' + before + '=' + after + '"/path/',
-              '" data' + before + '=' + after, '=?a=b\\n></', '>',
-            ], Component, value, value, Component), h(Component, {
-              disabled: true, href: '/path/' + value, data: value + '=?a=b',
-            }));
-          }
-        }
-        assert.deepEqual(html(['<a href = "" disabled />']), h('a', { href: '', disabled: true }));
-        assert.deepEqual(html(['<a "quoted" first second href = "value" />']), h('a', { quoted: true, first: true, second: true, href: 'value' }));
-        assert.deepEqual(html(['<a "" \\n= "empty" />']), h('a', { '': 'empty' }));
-        assert.throws(() => html(['<', '\\n href="/path/', '"\\n><//>'], Component, 42), error => error.message.includes('<//>'));
-      `], { encoding: 'utf8', timeout: 10000 });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, result.stderr || result.stdout);
-    });
-  }
-}
-
-test('diagnostics accept valid syntax without interpreting interpolation values', () => {
-  const Component = () => null;
-  const props = { id: 'test' };
-  assert.deepEqual(
-    html`<div ...${props}><${Component} @click=${props} path=/some/path data="before${1}after">${'<b>'}<!-- ${'-->'} -->text</${Component}></div>`,
-    h('div', props, h(Component, { '@click': props, path: '/some/path', data: 'before1after' }, '<b>', 'text')),
-  );
-  assert.deepEqual(html`<a></a><b></b><c></c>`, [h('a', null), h('b', null), h('c', null)]);
-  assert.deepEqual(html`<${Component}></${Component}>`, h(Component, null));
-  assert.deepEqual(html`<a value="{literal}" />`, h('a', { value: '{literal}' }));
-  assert.deepEqual(html`<a value="1"${2}"3" />`, h('a', { value: '123' }));
-  assert.deepEqual(html`<CustomRendererTag />`, h('CustomRendererTag', null));
-  assert.deepEqual(html`<a value="</div> // /* {literal} */" />`, h('a', { value: '</div> // /* {literal} */' }));
-  assert.deepEqual(html`<a ...${null} />`, h('a', {}));
-  assert.deepEqual(html`<a /><b><c /></b><d></d>`, [h('a', null), h('b', null, h('c', null)), h('d', null)]);
-  assert.deepEqual(html`<a></a \n\t>`, h('a', null));
-  assert.deepEqual(html`<a data="" id=${1}${2} path=/some/path/ ></a>`, h('a', { data: '', id: '12', path: '/some/path/' }));
-});
-
-const invalidTemplates: [string, () => unknown, RegExp][] = [
-  ['missing closing tag', () => html`<h1>Hello, world!`, /Missing closing tag/],
-  ['extra closing tag', () => html`<div><span /></div></input>`, /Unexpected closing tag/],
-  ['mismatched closing tag', () => html`<div><span></div>`, /Mismatched closing tag/],
-  ['invalid tag name', () => html`<div<div></div></div>`, /Invalid tag name/],
-  ['incomplete opening tag', () => html`<div`, /Unterminated opening tag/],
-  ['unterminated quote', () => html`<div value="unfinished`, /Unterminated quoted attribute/],
-  ['unterminated attribute name quote', () => html`<a "bad />`, /Unterminated quoted attribute name/],
-  ['unterminated single-quoted attribute name', () => html`<a 'bad />`, /Unterminated quoted attribute name/],
-  ['dynamic quoted attribute name', () => html`<a "prefix${'field'}" />`, /Dynamic attribute names/],
-  ['unterminated comment', () => html`<div><!-- unfinished`, /Unterminated HTML comment/],
-  ['JSX attribute expression', () => html`<div value={expression} />`, /use \$\{\.\.\.\} instead/],
-  ['line comment inside tag', () => html`<div // comment\n id=foo />`, /JS-style comments/],
-  ['block comment inside tag', () => html`<div /* comment */ id=foo />`, /JS-style comments/],
-  ['dynamic attribute name', () => html`<div ${'id'}=foo />`, /Dynamic attribute names/],
-  ['mixed dynamic tag name', () => html`<${'div'}suffix />`, /single \$\{\.\.\.\} expression/],
-  ['slash inside tag name', () => html`<ab/ba />`, /Expected \/>/],
-  ['missing attribute value', () => html`<div value= />`, /Expected an attribute value/],
-  ['incomplete closing tag', () => html`<div></div`, /Expected > after closing tag/],
-  ['missing static parts', () => html([]), /at least one static part/],
-  ['illegal numeric escape', () => html`\8`, /invalid escape sequences/],
-  ['malformed Unicode escape', () => html`\unicode`, /invalid escape sequences/],
-  ['empty Unicode escape after an interpolation', () => html`<a />${1}\u{}`, /template part 2, offset 1/],
-  ['non-string static part', () => Reflect.apply(html, null, [[42]]), /static parts must be strings/],
-  ['missing static array entry', () => html(new Array<string>(1)), /static parts must be strings/],
-  ['static prefix in dynamic tag', () => html`<prefix${'Component'} />`, /single \$\{\.\.\.\} expression/],
-  ['consecutive dynamic tag fields', () => html`<${'a'}${'b'} />`, /single \$\{\.\.\.\} expression/],
-  ['spread without following whitespace', () => html`<a ...${{}}suffix />`, /Expected whitespace after/],
-  ['consecutive spread fields', () => html`<a ...${{}}${{}} />`, /Expected whitespace after/],
-  ['dynamic closing tag suffix', () => html`<a></${'a'}suffix>`, /Expected > after closing tag/],
-  ['dynamic closing tag prefix', () => html`<a></prefix${'a'}>`, /Expected > after closing tag/],
-  ['consecutive dynamic closing tag fields', () => html`<a></${'a'}${'a'}>`, /Expected > after closing tag/],
-  ['closing tag props', () => html`<a></a disabled>`, /Expected > after closing tag/],
-  ['unterminated self-closing tag', () => html`<a /`, /Expected \/>/],
-  ['incomplete self-closing tag across a field', () => html`<a /${1}>`, /Expected \/>/],
-  ['mismatch after nested self-closing tag', () => html`<a><b /></b>`, /Mismatched closing tag/],
-  ['mismatch after a closed root', () => html`<a /><b></a>`, /Mismatched closing tag/],
-  ['attribute value missing at tag end', () => html`<a value=>`, /Expected an attribute value/],
-  ['unquoted attribute value with nested opening tag', () => html`<a value=<b />`, /Unexpected </],
-  ['opening tag inside attributes', () => html`<a <b />`, /Unexpected </],
-  ['tag name with equals', () => html`<a=b />`, /Invalid tag name/],
-  ['quoted tag name', () => html`<"a" />`, /Invalid tag name/],
-  ['empty quoted boolean attribute name', () => html`<a "" />`, /Expected an attribute name/],
-  ['unsupported declaration', () => html`<!DOCTYPE html>`, /Only <!--/],
-  ['incomplete comment prefix', () => html`<!->`, /Only <!--/],
-  ['missing multiline assignment value', () => html`<a href = \n />`, /Expected an attribute value/],
-  ['missing assignment value before tag end', () => html`<a href = \n >`, /Expected an attribute value/],
-  ['unterminated multiline attribute value', () => html`<a href = \n "path`, /Unterminated quoted attribute value/],
-];
-
-for (const [name, render, message] of invalidTemplates) {
-  test(`diagnostics reject ${name}`, () => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      assert.throws(render, error => error instanceof SyntaxError
-        && message.test(error.message) && /template part \d+, offset \d+/.test(error.message));
-    }
-  });
-}
-
-test('DEBUG compiles with a single character scan', () => {
-  const text = 'x'.repeat(100);
-  let reads = 0;
-  const strings = new Proxy([text], {
-    get(target, property, receiver) {
-      if (property === '0') reads++;
-      return Reflect.get(target, property, receiver);
-    },
-  });
-  assert.deepEqual(evaluate(h, build(strings), [], []), [text]);
-  // One length check and one character read per iteration, plus input checks.
-  assert.ok(reads < text.length * 3, `static part was read ${reads} times`);
-});
-
-test('diagnostics fail before rendering any nodes and do not poison the cache', () => {
-  let calls = 0;
-  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); });
-  const invalid = () => tag`<div /><span>unfinished`;
-  assert.throws(invalid, SyntaxError);
-  assert.throws(invalid, SyntaxError);
-  assert.equal(calls, 0);
-  assert.deepEqual(tag`<div />`, h('div', null));
-  assert.equal(calls, 1);
-});
-
-test('invalid cooked parts fail before rendering and direct builds report the same diagnostic', () => {
-  let calls = 0;
-  const tag = htm.bind((...args: Parameters<typeof h>) => { calls++; return h(...args); });
-  assert.throws(() => tag`<div />${1}\xZZ`, error => error instanceof SyntaxError
-    && /invalid escape sequences/.test(error.message) && /template part 2, offset 1/.test(error.message));
-  assert.equal(calls, 0);
-  assert.throws(() => build`\u{110000}`, SyntaxError);
-  assert.deepEqual(tag`<div />`, h('div', null));
-  assert.equal(calls, 1);
-  assert.equal(html`\\unicode`, '\\unicode');
-  assert.equal(html`\u{1F600}`, '\u{1F600}');
-});
-
-test('renderer errors propagate unchanged', () => {
-  const rendererError = new Error('renderer failed');
-  const tag = htm.bind(() => { throw rendererError; });
-  assert.throws(() => tag`<div />`, error => error === rendererError);
 });

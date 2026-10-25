@@ -3,6 +3,8 @@
   "compilerOptions": {
     "target": "esnext",
     "strict": true,
+    "declaration": true,
+    "isolatedDeclarations": true,
     "module": "nodenext",
     "types": ["node"],
     "allowImportingTsExtensions": true,
@@ -10,8 +12,7 @@
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
     "erasableSyntaxOnly": true,
-    "rootDir": "src",
-    "outDir": "dist"
+    "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "tsdown.config.ts"]
 }
