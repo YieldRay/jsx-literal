@@ -1,16 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import jsxLiteral from "./index.ts";
-import { build, evaluate, treeify } from "./build.ts";
+import { spawnSync } from "node:child_process";
+import createJsxLiteral from "./index.ts";
 import type {
-  Build,
   JsxLiteralOptions,
-  OperationList,
   Props,
   TemplateResult,
   TemplateTag,
-  TreeNode,
-} from "./build.ts";
+} from "./index.ts";
 
 const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({
   tag,
@@ -19,7 +16,7 @@ const h = (tag: unknown, props: Props | null, ...children: unknown[]) => ({
 });
 type Node = ReturnType<typeof h>;
 const Fragment = Symbol("Fragment");
-const html = jsxLiteral.bind(h, { Fragment });
+const html = createJsxLiteral(h, { Fragment });
 const Component = () => null;
 const jsx = h;
 
@@ -97,6 +94,23 @@ describe("JSX contract: element names and nesting", () => {
     );
   });
 
+  test("nested elements have independent attributes and closing names", () => {
+    const depth = 128;
+    const source =
+      Array.from({ length: depth }, (_, i) => `<a level="${i}">`).join("") +
+      "leaf" +
+      "</a>".repeat(depth);
+    let result: unknown = html([source]);
+    for (let i = 0; i < depth; i++) {
+      const element = node(result);
+      assert.equal(element.tag, "a");
+      assert.deepEqual(element.props, { level: String(i) });
+      assert.equal(element.children.length, 1);
+      result = element.children[0];
+    }
+    assert.equal(result, "leaf");
+  });
+
   test("function and class components preserve their identities", () => {
     class ClassComponent {}
     assert.deepEqual(
@@ -131,7 +145,7 @@ describe("JSX contract: element names and nesting", () => {
   });
 });
 
-describe("JSX contract: fragments and binding options", () => {
+describe("JSX contract: fragments and factory options", () => {
   test("empty shorthand fragment invokes the configured factory type", () => {
     assert.deepEqual(html`<></>`, jsx(Fragment, null));
   });
@@ -154,7 +168,7 @@ describe("JSX contract: fragments and binding options", () => {
 
   test("explicit interpolated Fragment works without configuration", () => {
     assert.deepEqual(
-      jsxLiteral.bind(h)`<${Fragment}>text</${Fragment}>`,
+      createJsxLiteral(h)`<${Fragment}>text</${Fragment}>`,
       jsx(Fragment, null, "text"),
     );
   });
@@ -171,14 +185,14 @@ describe("JSX contract: fragments and binding options", () => {
   });
 
   test("missing Fragment configuration is an error in either environment", () => {
-    syntaxError(() => jsxLiteral.bind(h)`<></>`, /Fragment option/);
+    syntaxError(() => createJsxLiteral(h)`<></>`, /Fragment option/);
   });
 
-  test("options are snapshotted and do not mix static nodes between bindings", () => {
+  test("options are snapshotted and do not mix static nodes between tags", () => {
     const OtherFragment = Symbol("OtherFragment");
     const options = { Fragment };
-    const first = jsxLiteral.bind(h, options);
-    const other = jsxLiteral.bind(h, { Fragment: OtherFragment });
+    const first = createJsxLiteral(h, options);
+    const other = createJsxLiteral(h, { Fragment: OtherFragment });
     options.Fragment = OtherFragment;
     const render = (tag: TemplateTag<Node>, value: number) =>
       node(tag`<><span />${value}</>`);
@@ -200,6 +214,7 @@ describe("JSX contract: fragments and binding options", () => {
     ["named shorthand fragment close", ["<></a>"], []],
     ["element close crossing a fragment", ["<><a></></>"], []],
     ["dynamic shorthand fragment close", ["<></", ">"], [Fragment]],
+    ["slash after closing-name whitespace", ["<a></a />"], []],
   ] as const) {
     test(`${name} is rejected in either environment`, () => {
       syntaxError(() => html(strings, ...values));
@@ -476,6 +491,78 @@ describe("JSX contract: spread props and prototype safety", () => {
       jsx("a", { first: 2, last: true }),
     );
     assert.deepEqual(source, { first: 1 });
+  });
+
+  test("props create own data properties without invoking inherited setters", () => {
+    const symbol = Symbol("inherited setter");
+    let calls = 0;
+    for (const key of ["jsxLiteralSetter", symbol]) {
+      Object.defineProperty(Object.prototype, key, {
+        configurable: true,
+        set() {
+          calls++;
+        },
+      });
+    }
+    try {
+      for (const environment of ["development", "production"]) {
+        withEnvironment(environment, () => {
+          const tag = createJsxLiteral(h);
+          const source = { jsxLiteralSetter: "spread", [symbol]: 42 };
+          const render = (value: number) =>
+            tag`<a ...${source} jsxLiteralSetter="${value}tail" />`;
+          for (const value of [1, 2]) {
+            const props = node(render(value)).props;
+            assert.ok(props);
+            assert.equal(Object.getPrototypeOf(props), Object.prototype);
+            for (const [key, expected] of [
+              ["jsxLiteralSetter", `${value}tail`],
+              [symbol, 42],
+            ] as const) {
+              assert.deepEqual(Object.getOwnPropertyDescriptor(props, key), {
+                value: expected,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+              });
+            }
+          }
+          assert.deepEqual(
+            tag`<a jsxLiteralSetter=${42} />`,
+            jsx("a", { jsxLiteralSetter: 42 }),
+          );
+          assert.deepEqual(
+            tag`<a jsxLiteralSetter />`,
+            jsx("a", { jsxLiteralSetter: true }),
+          );
+        });
+      }
+      assert.equal(calls, 0);
+    } finally {
+      delete (Object.prototype as Props).jsxLiteralSetter;
+      Reflect.deleteProperty(Object.prototype, symbol);
+    }
+  });
+
+  test("props can shadow built-ins when Object.prototype is frozen", () => {
+    const result = spawnSync(process.execPath, ["--input-type=module"], {
+      input: `
+        import assert from "node:assert/strict";
+        import createJsxLiteral from ${JSON.stringify(new URL("./index.ts", import.meta.url).href)};
+        Object.freeze(Object.prototype);
+        for (const environment of ["development", "production"]) {
+          process.env.NODE_ENV = environment;
+          const tag = createJsxLiteral((tag, props) => props);
+          const source = { toString: "spread", constructor: "own" };
+          assert.deepEqual(tag(["<a ...", " />"], source), { ...source });
+          assert.deepEqual(tag(['<a toString="literal" constructor=', ' />'], 42), {
+            toString: "literal", constructor: 42,
+          });
+        }
+      `,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
   });
 
   test("__proto__ from a spread remains an own data property", () => {
@@ -895,7 +982,7 @@ describe("Development diagnostics: malformed syntax", () => {
   test("failure happens before factory calls and does not poison a reused template array", () => {
     withEnvironment("development", () => {
       let calls = 0;
-      const tag = jsxLiteral.bind(
+      const tag = createJsxLiteral(
         (...args: Parameters<typeof h>) => {
           calls++;
           return h(...args);
@@ -915,7 +1002,7 @@ describe("Development diagnostics: malformed syntax", () => {
   test("invalid cooked strings fail before any partially built node renders", () => {
     withEnvironment("development", () => {
       let calls = 0;
-      const tag = jsxLiteral.bind((...args: Parameters<typeof h>) => {
+      const tag = createJsxLiteral((...args: Parameters<typeof h>) => {
         calls++;
         return h(...args);
       });
@@ -926,10 +1013,83 @@ describe("Development diagnostics: malformed syntax", () => {
 });
 
 describe("Environment and cache contract", () => {
+  test("dynamic closing names are validated on every development render before factory calls", () => {
+    withEnvironment("development", () => {
+      let calls = 0;
+      const tag = createJsxLiteral((...args: Parameters<typeof h>) => {
+        calls++;
+        return h(...args);
+      });
+      const Other = () => null;
+      const render = (opening: unknown, closing: unknown) =>
+        tag`<static /><${opening}><child /></${closing}>`;
+      syntaxError(
+        () => render(Component, Other),
+        /Mismatched closing tag.*template part 3, offset 1/,
+      );
+      assert.equal(calls, 0);
+      assert.deepEqual(render(Component, Component), [
+        jsx("static", null),
+        jsx(Component, null, jsx("child", null)),
+      ]);
+      const previousCalls = calls;
+      syntaxError(() => render(Component, Other), /Mismatched closing tag/);
+      assert.equal(calls, previousCalls);
+      assert.deepEqual(render(Other, Other), [
+        jsx("static", null),
+        jsx(Other, null, jsx("child", null)),
+      ]);
+    });
+  });
+
+  test("mixed static and dynamic closing names preserve static caches and do not coerce tags", () => {
+    withEnvironment("development", () => {
+      const tag = createJsxLiteral(h);
+      const staticOpening = (closing: unknown) => tag`<a></${closing}>`;
+      const dynamicOpening = (opening: unknown) => tag`<${opening}></a>`;
+      syntaxError(() => staticOpening("b"), /Mismatched closing tag/);
+      const first = staticOpening("a");
+      assert.equal(staticOpening("a"), first);
+      syntaxError(() => staticOpening("b"), /Mismatched closing tag/);
+      assert.equal(staticOpening("a"), first);
+      assert.deepEqual(dynamicOpening("a"), jsx("a", null));
+      syntaxError(() => dynamicOpening("b"), /Mismatched closing tag/);
+      const opaque = {
+        [Symbol.toPrimitive](): never {
+          throw new Error("must not coerce a tag");
+        },
+      };
+      const paired = (opening: unknown, closing: unknown) =>
+        tag`<${opening}></${closing}>`;
+      for (const value of [opaque, Fragment, Component, null, undefined, 42]) {
+        assert.deepEqual(paired(value, value), jsx(value, null));
+      }
+      syntaxError(() => paired(opaque, {}), /Mismatched closing tag/);
+    });
+  });
+
+  test("nested dynamic closing names match their own opening tags", () => {
+    withEnvironment("development", () => {
+      const render = (outer: unknown, inner: unknown) =>
+        html`<${outer}><${inner}></${outer}></${inner}>`;
+      syntaxError(() => render("a", "b"), /Mismatched closing tag/);
+      assert.deepEqual(render("a", "a"), jsx("a", null, jsx("a", null)));
+    });
+  });
+
+  test("production rendering ignores dynamic closing-name mismatches", () => {
+    withEnvironment("production", () => {
+      const tag = createJsxLiteral(h);
+      assert.deepEqual(tag`<a></${"b"}>`, jsx("a", null));
+      assert.deepEqual(tag`<${"a"}></b>`, jsx("a", null));
+      assert.deepEqual(tag`<${"a"}></${"b"}>`, jsx("a", null));
+    });
+  });
+
   test("NODE_ENV controls syntax diagnostics without changing rendering", () => {
     for (const environment of ["development", "production"]) {
       withEnvironment(environment, () => {
-        const tag = jsxLiteral.bind(h, { Fragment });
+        const tag = createJsxLiteral(h, { Fragment });
         assert.deepEqual(
           tag`<><a value=${42} /></>`,
           jsx(Fragment, null, jsx("a", { value: 42 })),
@@ -968,11 +1128,35 @@ describe("Environment and cache contract", () => {
   });
 
   test("cache keys include the factory identity", () => {
-    const first = jsxLiteral.bind(() => 1);
-    const second = jsxLiteral.bind(() => 2);
+    const first = createJsxLiteral(() => 1);
+    const second = createJsxLiteral(() => 2);
     const render = (tag: typeof first) => tag`<a />`;
     assert.equal(render(first), 1);
     assert.equal(render(second), 2);
+  });
+
+  test("tags own independent caches even when using the same factory", () => {
+    const strings = Object.freeze(["<a><b /></a>"]);
+    const first = createJsxLiteral(h);
+    const second = createJsxLiteral(h);
+    const a = node(first(strings));
+    const b = node(second(strings));
+    assert.notEqual(a, b);
+    assert.notEqual(a.children[0], b.children[0]);
+    assert.equal(first(strings), a);
+    assert.equal(second(strings), b);
+  });
+
+  test("configured tags isolate static nodes even with identical Fragment options", () => {
+    const strings = Object.freeze(["<><a /></>"]);
+    const first = createJsxLiteral(h, { Fragment });
+    const second = createJsxLiteral(h, { Fragment });
+    const a = node(first(strings));
+    const b = node(second(strings));
+    assert.notEqual(a, b);
+    assert.notEqual(a.children[0], b.children[0]);
+    assert.equal(first(strings), a);
+    assert.equal(second(strings), b);
   });
 
   test("dynamic spread changes do not mutate earlier results", () => {
@@ -985,7 +1169,7 @@ describe("Environment and cache contract", () => {
 
   test("renderer errors propagate by identity", () => {
     const error = new Error("renderer failed");
-    const tag = jsxLiteral.bind(() => {
+    const tag = createJsxLiteral(() => {
       throw error;
     });
     assert.throws(
@@ -994,153 +1178,72 @@ describe("Environment and cache contract", () => {
     );
   });
 
-  test("direct call and bind both preserve factory behavior", () => {
-    assert.deepEqual(
-      jsxLiteral.call(h, ["<a value=", " />"], 42),
-      jsx("a", { value: 42 }),
-    );
-    assert.deepEqual(jsxLiteral.bind(h)`<a />`, jsx("a", null));
-  });
-});
-
-describe("Compiler helper contract", () => {
-  test("treeify retains field identities, spread positions and property segments", () => {
-    const field = { expression: true };
-    const spread = { id: 1 };
-    const built = build`<a href="1${field}" ...${spread}><${Component} /></a>`;
-    const tree = treeify(built, [
-      field,
-      spread,
-      Component,
-    ]) as TreeNode<unknown>;
-    assert.equal(tree.tag, "a");
-    assert.deepEqual({ ...(tree.props[0] as object) }, { href: ["1", field] });
-    assert.equal(Object.getPrototypeOf(tree.props[0]), null);
-    assert.equal(tree.props[1], spread);
-    assert.deepEqual(tree.children, [
-      { tag: Component, props: [], children: [] },
-    ]);
+  test("ordinary calls and tagged templates preserve factory behavior", () => {
+    const tag = createJsxLiteral(h);
+    assert.deepEqual(tag(["<a value=", " />"], 42), jsx("a", { value: 42 }));
+    assert.deepEqual(tag`<a />`, jsx("a", null));
   });
 
-  test("treeify preserves multiline assignments and literal equals", () => {
-    const tree = treeify(
-      build`<${Component}
-      href = "/path/${42}?a=b"
-      data = ${1}=${2}
-    ></${Component}>`,
-      [Component, 42, 1, 2, Component],
-    ) as TreeNode<unknown>;
-    assert.equal(tree.tag, Component);
-    assert.deepEqual(
-      { ...(tree.props[0] as object) },
-      { href: ["/path/", 42, "?a=b"], data: [1, "=", 2] },
-    );
-  });
-
-  test("interpolation-only quoted props retain their string-coercion segment", () => {
-    const field = { value: 42 };
-    const tree = treeify(build`<a quoted="${field}" direct=${field} />`, [
-      field,
-      field,
-    ]) as TreeNode<unknown>;
-    assert.deepEqual(
-      { ...(tree.props[0] as object) },
-      { quoted: ["", field], direct: [field] },
-    );
-  });
-
-  test("treeify joins appended static and dynamic attribute segments", () => {
-    const field = { value: 42 };
-    const tree = treeify(build`<a value="before${field}after" />`, [
-      field,
-    ]) as TreeNode<unknown>;
-    assert.deepEqual(
-      { ...(tree.props[0] as object) },
-      { value: ["before", field, "after"] },
-    );
-  });
-
-  test("build supports configured Fragment without importing the tag entry", () => {
-    const built = build.call({ Fragment }, ["<><a /></>"]);
-    assert.deepEqual(treeify(built, []), {
-      tag: Fragment,
-      props: [],
-      children: [{ tag: "a", props: [], children: [] }],
+  test("factory calls have no receiver and never expose parser state", () => {
+    const receivers: unknown[] = [];
+    const tag = createJsxLiteral(function (
+      this: unknown,
+      ...args: Parameters<typeof h>
+    ) {
+      receivers.push(this);
+      return h(...args);
     });
-    assert.deepEqual(evaluate(h, built, [], []), [
-      jsx(Fragment, null, jsx("a", null)),
-    ]);
-    syntaxError(() => build`<></>`, /Fragment option/);
+    const render = (value: number) => tag`<a x=${value}><b /></a>`;
+    render(1);
+    render(2);
+    assert.deepEqual(receivers, [undefined, undefined, undefined]);
   });
 
-  test("empty and multiple-root instruction lists keep their result shape", () => {
-    assert.equal(treeify(build``, []), undefined);
-    assert.deepEqual(treeify(build`<a /><b />`, []), [
-      { tag: "a", props: [], children: [] },
-      { tag: "b", props: [], children: [] },
-    ]);
-  });
-
-  test("treeify types require guarding empty results and opaque Fragment tags", () => {
-    const empty = treeify(build``, []);
-    expectType<TemplateResult<TreeNode<never>>>(empty);
-    // @ts-expect-error An empty template can return undefined.
-    expectType<string | TreeNode<never> | (string | TreeNode<never>)[]>(empty);
-    assert.equal(empty, undefined);
-
-    for (const Fragment of [
-      Symbol("Fragment"),
-      () => null,
-      { fragment: true },
-      42,
-    ]) {
-      const built = build.call({ Fragment }, ["<></>"]);
-      const result = treeify(built, []);
-      assert.ok(result && typeof result === "object" && !Array.isArray(result));
-      expectType<unknown>(result.tag);
-      // @ts-expect-error Configured Fragment types are not restricted to strings.
-      expectType<string>(result.tag);
-      assert.equal(result.tag, Fragment);
+  test("static falsy factory results are cached, including undefined", () => {
+    for (const result of [undefined, null, false, 0, ""]) {
+      let calls = 0;
+      const tag = createJsxLiteral(() => {
+        calls++;
+        return result;
+      });
+      const render = () => tag`<a />`;
+      assert.equal(render(), result);
+      assert.equal(render(), result);
+      assert.equal(calls, 1);
     }
   });
 
-  test("treeify preserves text and opaque child fields without rendering them", () => {
-    const field = { opaque: true };
-    assert.deepEqual(treeify(build`<a>text${field}</a>`, [field]), {
-      tag: "a",
-      props: [],
-      children: ["text", field],
-    });
-  });
-
-  test("evaluate reuses instructions without capturing dynamic values", () => {
-    const built = build`<a value=${1}><b /></a>`;
-    const first = evaluate(h, built, [null, 1], []);
-    const second = evaluate(h, built, [null, 2], []);
-    assert.deepEqual(first, [jsx("a", { value: 1 }, jsx("b", null))]);
-    assert.deepEqual(second, [jsx("a", { value: 2 }, jsx("b", null))]);
-    assert.equal(first[0].children[0], second[0].children[0]);
-  });
-
-  test("factory staticness bits are the documented optimization hook", () => {
-    const flags = jsxLiteral.bind(function (this: OperationList) {
-      return this[0];
-    });
-    assert.equal(flags`<a><b /></a>`, 0);
-    assert.equal(flags`<a x=${1}><b /></a>`, 1);
-    assert.equal(flags`<a><b x=${1} /></a>`, 2);
-    assert.equal(flags`<a x=${1}><b x=${1} /></a>`, 3);
-    const forced = jsxLiteral.bind(function (
-      this: OperationList,
-      tag,
-      props,
-      ...children
-    ) {
-      this[0] &= ~3;
+  test("failed factory calls are retried while successful static children stay cached", () => {
+    const error = new Error("first render failed");
+    const calls: unknown[] = [];
+    let fail = true;
+    const tag = createJsxLiteral((tag, props, ...children) => {
+      calls.push(tag);
+      if (tag === "a" && fail) {
+        fail = false;
+        throw error;
+      }
       return h(tag, props, ...children);
     });
-    const render = (value: number) => forced`<a>${value}</a>`;
-    assert.equal(render(1), render(2));
+    const render = () => tag`<a><b /></a>`;
+    assert.throws(render, (caught) => caught === error);
+    const result = render();
+    assert.deepEqual(result, jsx("a", null, jsx("b", null)));
+    assert.equal(render(), result);
+    assert.deepEqual(calls, ["b", "a", "a"]);
+  });
+
+  test("compilation does not freeze interpolated values or configured fragments", () => {
+    const Fragment = { fragment: true };
+    const value = { opaque: true };
+    const tag = createJsxLiteral(h, { Fragment });
+    const render = () => node(tag`<>${value}</>`);
+    assert.equal(render().tag, Fragment);
+    assert.equal(render().children[0], value);
+    assert.equal(Object.isFrozen(Fragment), false);
+    assert.equal(Object.isFrozen(value), false);
+    value.opaque = false;
+    assert.equal(render().children[0], value);
   });
 });
 
@@ -1163,15 +1266,14 @@ describe("TypeScript public API", () => {
     assert.equal(field, value);
   });
 
-  test("options and compiler signatures remain usable without widening roots", () => {
+  test("factory options preserve inferred result types", () => {
     const options: JsxLiteralOptions = { Fragment };
-    expectType<TemplateTag<Node>>(jsxLiteral.bind(h, options));
-    expectType<Build>(build);
+    expectType<TemplateTag<Node>>(createJsxLiteral(h, options));
   });
 });
 
 describe("Memory", () => {
-  test("discarded factory, template and Fragment bindings can be collected", async () => {
+  test("discarded factory, template and Fragment tags can be collected", async () => {
     const gc = global.gc;
     assert.ok(gc, "Run tests with --expose-gc");
     const factories = Array.from({ length: 20 }, () => {
@@ -1180,19 +1282,30 @@ describe("Memory", () => {
         props: Props | null,
         ...children: unknown[]
       ) => ({ tag, props, children });
-      jsxLiteral.bind(factory)(["<a />"]);
+      createJsxLiteral(factory)(["<a />"]);
       return new WeakRef(factory);
     });
-    const html = jsxLiteral.bind(h);
+    const html = createJsxLiteral(h);
     const templates = Array.from({ length: 20 }, () => {
-      const strings = ["<a />"];
-      html(strings);
+      const strings = ["<a></", ">"];
+      html(strings, "a");
       return new WeakRef(strings);
     });
     const fragments = Array.from({ length: 20 }, () => {
       const Fragment = () => null;
-      jsxLiteral.bind(h, { Fragment })(["<></>"]);
+      createJsxLiteral(h, { Fragment })(["<></>"]);
       return new WeakRef(Fragment);
+    });
+    const renderValue = (value: unknown) => html`<a>${value}</a>`;
+    const values = Array.from({ length: 20 }, () => {
+      const value = { opaque: true };
+      renderValue(value);
+      return new WeakRef(value);
+    });
+    const staticTemplates = Array.from({ length: 20 }, () => {
+      const strings = ["<a />"];
+      html(strings);
+      return new WeakRef(strings);
     });
     for (let i = 0; i < 12; i++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1208,7 +1321,15 @@ describe("Memory", () => {
     );
     assert.ok(
       fragments.every((ref) => ref.deref() === undefined),
-      "retained Fragment bindings",
+      "retained Fragment tags",
+    );
+    assert.ok(
+      values.every((ref) => ref.deref() === undefined),
+      "retained fields",
+    );
+    assert.ok(
+      staticTemplates.every((ref) => ref.deref() === undefined),
+      "retained static templates",
     );
   });
 });

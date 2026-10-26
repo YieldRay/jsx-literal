@@ -15,7 +15,7 @@ npm run build
 ## Usage
 
 ```ts
-import jsxLiteral from "jsx-literal";
+import createJsxLiteral from "jsx-literal";
 
 const h = (
   tag: unknown,
@@ -23,7 +23,7 @@ const h = (
   ...children: unknown[]
 ) => ({ tag, props, children });
 
-const html = jsxLiteral.bind(h);
+const html = createJsxLiteral(h);
 
 const name = "world";
 const attributes = { id: "greeting" };
@@ -37,11 +37,11 @@ Use `<${Component}>...</${Component}>` for components. Static tag names are
 unrestricted. Boolean attributes, `...${props}` spreads, interpolated attribute
 values and HTML comments are supported. HTML entities remain literal.
 
-For shorthand fragments, provide `Fragment` when binding:
+For shorthand fragments, provide `Fragment` when creating the template tag:
 
 ```ts
 const Fragment = Symbol("Fragment");
-const html = jsxLiteral.bind(h, { Fragment });
+const html = createJsxLiteral(h, { Fragment });
 
 const view = html`<><my-widget />text</>`;
 const explicit = html`<${Fragment}>text</${Fragment}>`;
@@ -53,15 +53,15 @@ fragments; other tags must close by name or self-close, as in `<self-close />`.
 
 ## React
 
-Bind React's `createElement` and `Fragment` directly. This example requires
+Pass React's `createElement` and `Fragment` directly. This example requires
 `react`, `react-dom`, and a `<div id="app"></div>` mount point.
 
 ```js
 import { createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
-import jsxLiteral from "jsx-literal";
+import createJsxLiteral from "jsx-literal";
 
-const html = jsxLiteral.bind(createElement, { Fragment });
+const html = createJsxLiteral(createElement, { Fragment });
 const Greeting = ({ name }) => html`<h1 className="greeting">Hello ${name}!</h1>`;
 
 const container = document.getElementById("app");
@@ -73,14 +73,14 @@ createRoot(container).render(html`<>
 
 ## Preact
 
-Bind Preact's `h` and `Fragment` directly. This example requires `preact` and a
+Pass Preact's `h` and `Fragment` directly. This example requires `preact` and a
 `<div id="app"></div>` mount point.
 
 ```js
 import { h, Fragment, render } from "preact";
-import jsxLiteral from "jsx-literal";
+import createJsxLiteral from "jsx-literal";
 
-const html = jsxLiteral.bind(h, { Fragment });
+const html = createJsxLiteral(h, { Fragment });
 const Greeting = ({ name }) => html`<h1 class="greeting">Hello ${name}!</h1>`;
 
 const container = document.getElementById("app");
@@ -95,6 +95,7 @@ render(html`<>
 Diagnostics are enabled by default; import `jsx-literal/prod` to disable them.
 Syntax errors include template-part and offset information before rendering.
 
-Parsed templates are cached by element factory and template identity, and
-static nodes are reused. Dynamic values are evaluated on each call. Bindings
-with Fragment options have separate caches.
+Each template tag owns its caches, keyed by template identity, and reuses static
+nodes. Dynamic values are evaluated on each call. Separate calls to
+`createJsxLiteral` have independent caches, even with the same factory and options.
+Fragment options are snapshotted when creating the tag.
