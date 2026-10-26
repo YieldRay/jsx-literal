@@ -8,10 +8,10 @@ export type Hyperscript<HResult = any> = (
   ...children: any[]
 ) => HResult;
 
-/** Options snapshotted when creating a template tag. */
+/** Configuration used when compiling templates for a tag. */
 export interface JsxLiteralOptions {
-  /** Factory tag for shorthand fragments (`<></>`); required when using that syntax. */
-  Fragment?: any;
+  /** Static tag names are looked up here first, including "" for <></>. Not copied. */
+  components?: Record<string, unknown>;
 }
 
 /**
@@ -197,7 +197,7 @@ export const evaluate = <HResult>(
 /** Compiles cooked strings; interpolation events contain indexes, never values. */
 export function compile(
   statics: readonly string[],
-  Fragment?: unknown,
+  components?: Record<string, unknown>,
 ): TemplateProgram {
   let part = 0;
   let offset = 0;
@@ -236,7 +236,7 @@ export function compile(
     while (isWhitespace(peek())) advance();
   };
 
-  const parseName = (closing: boolean): TemplateValue | null => {
+  const parseName = (closing: boolean): TemplateValue => {
     skipWhitespace();
     const first = peek();
     if (typeof first === "number") {
@@ -282,7 +282,15 @@ export function compile(
       name += char;
       advance();
     }
-    return name ? staticValue(name) : null;
+    return staticValue(name);
+  };
+
+  const resolveTag = (name: TemplateValue): TemplateValue => {
+    if (name.kind === "interpolated") return name;
+    const key = name.value as string;
+    return components && Object.hasOwn(components, key)
+      ? staticValue(components[key])
+      : name;
   };
 
   const parseComment = (): void => {
@@ -425,7 +433,10 @@ export function compile(
     parseAttributeValue(props, name);
   };
 
-  const parseClosingTag = (tag: TemplateValue, fragment: boolean): void => {
+  const parseClosingTag = (
+    opening: TemplateValue,
+    tag: TemplateValue,
+  ): void => {
     advance(); // The children parser leaves the cursor on the slash in </.
     const closing = parseName(true);
     skipWhitespace();
@@ -433,25 +444,19 @@ export function compile(
       fail(
         "<//> is not supported; use </> for fragments or a named closing tag",
       );
-    if (fragment !== (closing === null))
-      fail(
-        "Shorthand Fragment tags must close with </>; other tags require a closing name",
-      );
     if (process.env.NODE_ENV !== "production") {
       if (peek() !== ">") fail("Expected > after closing tag");
-      if (closing !== null) {
-        if (tag.kind === "interpolated" || closing.kind === "interpolated") {
-          checks.push({
-            opening: tag,
-            closing,
-            part: part + 1,
-            offset: offset + 1,
-          });
-        } else if (tag.value !== closing.value) {
-          fail(
-            `Mismatched closing tag </${closing.value}>; expected </${tag.value}>`,
-          );
-        }
+      if (opening.kind === "interpolated" || closing.kind === "interpolated") {
+        checks.push({
+          opening: tag,
+          closing: resolveTag(closing),
+          part: part + 1,
+          offset: offset + 1,
+        });
+      } else if (opening.value !== closing.value) {
+        fail(
+          `Mismatched closing tag </${closing.value}>; expected </${opening.value}>`,
+        );
       }
     }
     if (peek() !== undefined) advance();
@@ -459,12 +464,7 @@ export function compile(
 
   const parseElement = (): ElementNode => {
     const name = parseName(false);
-    const fragment = name === null;
-    if (fragment && Fragment === undefined)
-      fail(
-        "Shorthand fragments require a Fragment option in createJsxLiteral(h, { Fragment })",
-      );
-    const tag = name ?? staticValue(Fragment);
+    const tag = resolveTag(name);
     const props: PropOperation[] = [];
     skipWhitespace();
     while (peek() !== undefined && peek() !== ">" && peek() !== "/") {
@@ -485,10 +485,10 @@ export function compile(
         fail("Unterminated opening tag");
       if (peek() !== undefined) advance();
       children = parseChildren();
-      if (peek() === "/") parseClosingTag(tag, fragment);
+      if (peek() === "/") parseClosingTag(name, tag);
       else if (process.env.NODE_ENV !== "production")
         fail(
-          `Missing closing tag for <${tag.kind === "interpolated" ? "${...}" : fragment ? "" : tag.value}>`,
+          `Missing closing tag for <${name.kind === "interpolated" ? "${...}" : name.value}>`,
         );
     }
     return {

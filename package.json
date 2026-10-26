@@ -1,7 +1,7 @@
 {
   "name": "jsx-literal",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "JSX-like tagged templates without a JSX transform, based on HTM.",
   "main": "./dist/dev/index.js",
@@ -47,12 +47,18 @@
   "prettier": {
     "embeddedLanguageFormatting": "off"
   },
-  "keywords": [],
-  "author": "",
-  "license": "",
-  "engines": {
-    "node": ">=22.18.0"
-  },
+  "keywords": [
+    "Hyperscript Tagged Markup",
+    "tagged template",
+    "template literals",
+    "html",
+    "htm",
+    "jsx",
+    "virtual dom",
+    "hyperscript"
+  ],
+  "author": "YieldRay",
+  "license": "MIT",
   "devDependencies": {
     "@types/node": "^26.6.5",
     "tsdown": "^0.23.2",
