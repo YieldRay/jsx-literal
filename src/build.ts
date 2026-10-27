@@ -1,5 +1,5 @@
 /** Attribute values passed to the factory, including enumerable spread properties. */
-export type Props = Record<string, any>;
+export type Props = Record<PropertyKey, any>;
 
 /** Creates an element from its tag, props (or null), and unflattened children. */
 export type Hyperscript<HResult = any> = (

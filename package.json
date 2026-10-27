@@ -1,9 +1,8 @@
 {
   "name": "jsx-literal",
-  "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
-  "description": "JSX-like tagged templates without a JSX transform, based on HTM.",
+  "description": "JSX-like tagged templates without a JSX transform",
   "main": "./dist/dev/index.js",
   "module": "./dist/dev/index.js",
   "types": "./dist/dev/index.d.ts",
@@ -33,8 +32,7 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist/dev",
-    "dist/prod"
+    "dist"
   ],
   "scripts": {
     "dev": "node --watch src/index.ts",

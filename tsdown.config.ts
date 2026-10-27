@@ -11,7 +11,7 @@ const config: UserConfig[] = defineConfig(
     target: "es2022",
     define: { "process.env.NODE_ENV": JSON.stringify(nodeEnv) },
     deps: { neverBundle: true },
-    dts: true,
+    dts: { sourcemap: nodeEnv !== "production" },
     sourcemap: nodeEnv !== "production",
     minify: nodeEnv === "production" ? true : "dce-only",
     clean: true,

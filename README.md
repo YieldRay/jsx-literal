@@ -10,7 +10,7 @@ import createJsxLiteral from "jsx-literal";
 
 const h = (
   tag: unknown,
-  props: Record<string, unknown> | null,
+  props: Record<PropertyKey, unknown> | null,
   ...children: unknown[]
 ) => ({ tag, props, children });
 
