@@ -1,7 +1,7 @@
 # jsx-literal
 
 JSX-like tagged templates backed by `h(type, props, ...children)`, without a JSX
-transform. Based on [HTM](https://github.com/developit/htm).
+transform. Inspired by [HTM](https://github.com/developit/htm).
 
 ## Usage
 
@@ -19,13 +19,33 @@ const html = createJsxLiteral(h);
 const name = "world";
 const attributes = { id: "greeting" };
 const tree = html`<div ...${attributes} class="message">Hello ${name}!</div>`;
+// -> { tag: "div", props: { id: "greeting", class: "message" }, children: ["Hello ", "world", "!"] }
 ```
 
 Register names with `createJsxLiteral(h, { components: { App, "": Fragment } })`,
 or pass components directly with `<${App} />`. Static names use an own registry
 entry first, otherwise the name itself; `<></>` uses the same rule for `""`.
 
+When used in browser directly, you may use importmap.
+
+```html
+<script type="importmap">
+{
+  "imports": {
+    "jsx-literal": "https://esm.yieldray.fun/jsx-literal",
+    "jsx-literal/": "https://esm.yieldray.fun/jsx-literal/",
+    "react": "https://esm.yieldray.fun/react",
+    "react/": "https://esm.yieldray.fun/react/",
+    "react-dom": "https://esm.yieldray.fun/react-dom",
+    "react-dom/": "https://esm.yieldray.fun/react-dom/"
+  }
+}
+</script>
+```
+
 ## React
+
+> This targets `React.createElement`, not `react/jsx-runtime`.
 
 ```js
 import { createElement, Fragment } from "react";
